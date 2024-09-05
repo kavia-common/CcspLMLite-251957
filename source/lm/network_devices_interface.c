@@ -38,7 +38,6 @@
 
 extern pthread_mutex_t LmHostObjectMutex;
 
-LMHOSTS_DEVICE_PRESENCE_DETECTION_FUNC pclbk = NULL;
 
 int Hosts_InitPresenceDetection()
 {
@@ -66,52 +65,6 @@ int Hosts_StopPresenceDetection()
     return 0;
 }
 
-void Presence_Detection_callback(void *arg)
-{
-    if (arg)
-    {
-        if (pclbk)
-        {
-            LmPresenceNotifyInfo info;
-            memset(&info, 0, sizeof(LmPresenceNotifyInfo));
-            PLmPresenceDeviceInfo pobj = arg;
-            BOOL bNotify = FALSE;
-            /*CID:135550 Buffer not null terminated*/
-            strncpy (info.physaddress, pobj->mac,MAC_SIZE-1);
-            info.physaddress[MAC_SIZE-1] = '\0';
-            if (pobj->currentActive)
-            {
-                info.status = HOST_PRESENCE_JOIN;
-                bNotify = TRUE;
-            }
-            else
-            {
-                if (pobj->ipv4Active && (STATE_LEAVE_DETECTED == pobj->ipv4_state))
-                {
-                    info.status = HOST_PRESENCE_LEAVE;
-                    bNotify = TRUE;
-                }
-                if (pobj->ipv6Active && (STATE_LEAVE_DETECTED == pobj->ipv6_state))
-                {
-                    info.status = HOST_PRESENCE_LEAVE;
-                    bNotify = TRUE;
-                }
-
-            }
-            if (bNotify)
-            {
-                pclbk(&info);
-            }
-        }
-    }
-}
-
-int Hosts_RegisterPresenceClbk(LMHOSTS_DEVICE_PRESENCE_DETECTION_FUNC clbkfunc)
-{
-    pclbk = clbkfunc;
-    Register_PresenceClbk(Presence_Detection_callback);
-    return 0;
-}
 
 int Hosts_UpdatePresenceDetectionParam(LmHostPresenceDetectionParam *pParam, HostPresenceParamUpdate flag)
 {
@@ -119,7 +72,9 @@ int Hosts_UpdatePresenceDetectionParam(LmHostPresenceDetectionParam *pParam, Hos
         return -1;
 
     /*CID 340068 340170 340335 340421 340402 Data race condition*/
+    CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
     pthread_mutex_lock(&LmHostObjectMutex);
+    CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
 
     switch (flag)
     {
@@ -162,10 +117,11 @@ int Hosts_UpdatePresenceDetectionParam(LmHostPresenceDetectionParam *pParam, Hos
     }
 
     pthread_mutex_unlock(&LmHostObjectMutex);
+    CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
     return 0;
 }
 
-int Hosts_UpdatePresenceDetectionStatus(LmPresenceDetectionInfo *pStatus)
+int Hosts_UpdatePresenceDetectionStatus(LmPresenceDetectionInfo *pStatus, BOOL bIsMacConfigurationEnabled)
 {
     int ret = 0;
     if (pStatus)
@@ -185,21 +141,18 @@ int Hosts_UpdatePresenceDetectionStatus(LmPresenceDetectionInfo *pStatus)
             info.ipv4[IPV4_SIZE-1] = '\0';
             strncpy(info.ipv6, pStatus->ipv6,IPV6_SIZE-1);
             info.ipv6[IPV6_SIZE-1] = '\0';
-            PresenceDetection_AddDevice(&info);
+            ret = PresenceDetection_AddDevice(&info, bIsMacConfigurationEnabled);
         }
         else
         {
-            PresenceDetection_RemoveDevice(pStatus->physaddress);
+            ret = PresenceDetection_RemoveDevice(pStatus->physaddress, bIsMacConfigurationEnabled);
         }
     }
     else
     {
         ret = -1;
     }
-    
+
     return ret;
 }
-
-
 // End of File
-

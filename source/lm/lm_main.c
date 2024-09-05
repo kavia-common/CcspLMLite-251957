@@ -144,11 +144,8 @@
 #if !defined (NO_MOCA_FEATURE_SUPPORT)
 #define MSG_TYPE_MOCA   3
 #endif
-#define MSG_TYPE_PRESENCE_NOTIFICATION  4 
 #define MSG_TYPE_RFC  5
 #define MSG_TYPE_DNSMASQ  6
-#define MSG_TYPE_PRESENCE_ADD 7
-#define MSG_TYPE_PRESENCE_REMOVE 8
 
 #define VALIDATE_QUEUE_NAME             "/Validate_host_queue"
 #define MAX_SIZE_VALIDATE_QUEUE         sizeof(ValidateHostQData)
@@ -312,6 +309,7 @@ ULONG XHostsUpdateTime = 0;
 pthread_mutex_t HostNameMutex;
 pthread_mutex_t PollHostMutex;
 pthread_mutex_t LmHostObjectMutex;
+extern pthread_mutex_t PresenceDetectionMutex;
 #if !defined (RESOURCE_OPTIMIZATION)
 pthread_mutex_t XLmHostObjectMutex;
 #endif
@@ -347,6 +345,7 @@ static void Send_PresenceNotification (char *interface, char *mac, ClientConnect
 
     CCSP_MESSAGE_BUS_INFO *bus_info = (CCSP_MESSAGE_BUS_INFO *) bus_handle;
 
+
     if (mac && strlen(mac))
     {
         switch (status) {
@@ -367,10 +366,10 @@ static void Send_PresenceNotification (char *interface, char *mac, ClientConnect
                                     status_str,
                                     hostname != NULL ? (strlen(hostname) > 0 ? hostname : "NULL") : "NULL");
 
+        CcspTraceWarning(("\n%s\n",str));
         notif_val[0].parameterName = param_name;
         notif_val[0].parameterValue = str;
         notif_val[0].type = ccsp_string;
-
         ret = CcspBaseIf_setParameterValues (
                 bus_handle,
                 compo,
@@ -442,6 +441,7 @@ static void Send_Notification (char *interface, char *mac, ClientConnectState st
                                     status_str,
                                     hostname != NULL ? (strlen(hostname) > 0 ? hostname : "NULL") : "NULL");
 
+        CcspTraceWarning (("\n%s\n",str));
         notif_val[0].parameterName = param_name;
         notif_val[0].parameterValue = str;
         notif_val[0].type = ccsp_string;
@@ -902,7 +902,7 @@ static void Hosts_FreeHost (PLmObjectHost pHost)
     if (pHost->bBoolParaValue[LM_HOST_PresenceNotificationEnabledId])
     {
         pHost->bBoolParaValue[LM_HOST_PresenceNotificationEnabledId] = FALSE;
-        Hosts_UpdateDeviceIntoPresenceDetection(pHost,FALSE);
+        Hosts_UpdateDeviceIntoPresenceDetection(pHost,FALSE, FALSE);
     }
     for(i=0; i<LM_HOST_NumStringPara; i++)
     {
@@ -1139,7 +1139,40 @@ static PLmObjectHost Hosts_AddHost (int instanceNum)
 static void Host_SetIPAddress (PLmObjectHostIPAddress pIP, int l3unReachableCnt, char *source)
 {
     pIP->l3unReachableCnt = l3unReachableCnt;
-    LM_SET_PSTRINGPARAVALUE(pIP->pStringParaValue[LM_HOST_IPAddress_IPAddressSourceId], source); 
+    LM_SET_PSTRINGPARAVALUE(pIP->pStringParaValue[LM_HOST_IPAddress_IPAddressSourceId], source);
+}
+
+void addHostsToPresenceTable(void)
+{
+    for (int iVar = 0; iVar < lmHosts.numHost; iVar++)
+    {
+        if (lmHosts.hostArray[iVar] && lmHosts.hostArray[iVar]->pStringParaValue[LM_HOST_PhysAddressId])
+        {
+            lmHosts.hostArray[iVar]->bBoolParaValue[LM_HOST_PresenceActiveId] = FALSE;
+            lmHosts.hostArray[iVar]->bBoolParaValue[LM_HOST_PresenceNotificationEnabledId] = TRUE;
+            Hosts_UpdateDeviceIntoPresenceDetection(lmHosts.hostArray[iVar], FALSE, FALSE);
+        }
+    }
+}
+
+/* Acuquire the both LmHostObjectMutex and PresenceDetectionMutex locks */
+void acquirePresencelocks(void)
+{
+    CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
+    pthread_mutex_lock (&LmHostObjectMutex);
+    CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
+    CcspTraceDebug(("%s:%d, Acquiring PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
+    pthread_mutex_lock (&PresenceDetectionMutex);
+    CcspTraceDebug(("%s:%d, Acquired PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
+}
+
+/* unlock the both LmHostObjectMutex and PresenceDetectionMutex locks */
+void releasePresenceLocks(void)
+{
+    pthread_mutex_unlock (&PresenceDetectionMutex);
+    CcspTraceDebug(("%s:%d, unlocked PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
+    pthread_mutex_unlock (&LmHostObjectMutex);
+    CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
 }
 
 PLmObjectHost Hosts_FindHostByPhysAddress (char * physAddress)
@@ -1250,6 +1283,8 @@ static PLmObjectHost XHosts_AddHostByPhysAddress (char *physAddress)
 PLmObjectHost Hosts_AddHostByPhysAddress(char *physAddress)
 {
     char comments[256];
+    static BOOL bPresenceDetectEnable = FALSE;
+    static BOOL bReadFromSyscfg = FALSE;
 #ifdef VENDOR_CLASS_ID
     char vendor_class[256] = {0};
     char vendor_retry_count = 0;
@@ -1290,9 +1325,30 @@ PLmObjectHost Hosts_AddHostByPhysAddress(char *physAddress)
         {
             pHost->pStringParaValue[LM_HOST_Comments] = AnscCloneString(comments);
         }
-
-        pHost->bBoolParaValue[LM_HOST_PresenceNotificationEnabledId] = Hosts_GetPresenceNotificationEnableStatus(physAddress);
-
+        pHost->bBoolParaValue[LM_HOST_PresenceNotificationEnabledId] = FALSE;
+        if (FALSE == bReadFromSyscfg)
+        {
+            readPresenceFromSyscfg (&bPresenceDetectEnable);
+            bReadFromSyscfg = TRUE;
+        }
+        if (TRUE == lmHosts.enablePresence)
+        {
+            bPresenceDetectEnable = TRUE;
+        }
+        if (TRUE == bPresenceDetectEnable)
+        {
+            BOOL bConfiguredMacListIsSet = FALSE;
+            getConfiguredMaclistStatus (&bConfiguredMacListIsSet);
+            if (TRUE == bConfiguredMacListIsSet)
+            {
+                pHost->bBoolParaValue[LM_HOST_PresenceNotificationEnabledId] = Hosts_GetPresenceNotificationEnableStatus(physAddress);
+            }
+            else
+            {
+                pHost->bBoolParaValue[LM_HOST_PresenceNotificationEnabledId] = TRUE;
+            }
+            CcspTraceWarning (("[%s][%d] PresenceNotificationEnabledId = %s \n",__FUNCTION__,__LINE__,pHost->bBoolParaValue[LM_HOST_PresenceNotificationEnabledId] ? "TRUE" : "FALSE"));
+        }
 /* #ifdef USE_NOTIFY_COMPONENT
         if(bWifiHost)
         {
@@ -1549,7 +1605,9 @@ static void Add_IPv6_from_Dibbler (void)
 			{
 				if(1 == extract(line,mac,ip))
 					continue;
-		        pthread_mutex_lock(&LmHostObjectMutex);
+                CcspTraceDebug(("%s:%d, Acquiring presence locks \n",__FUNCTION__,__LINE__));
+                acquirePresencelocks();
+                CcspTraceDebug(("%s:%d, Acquired presence locks \n",__FUNCTION__,__LINE__));
 				/* TCCBR-4621:
 				 * - Dont add host from dibbler and
 				 *   update only ipv6 address from dibbler cache for the client.
@@ -1558,9 +1616,10 @@ static void Add_IPv6_from_Dibbler (void)
 				if(pHost)
 				{
 					Add_Update_IPv6Address(pHost,ip,DIBBLER_IPv6);
-                    Hosts_UpdateDeviceIntoPresenceDetection(pHost, TRUE);
+                    Hosts_UpdateDeviceIntoPresenceDetection(pHost, TRUE, FALSE);
 				}
-                pthread_mutex_unlock(&LmHostObjectMutex);
+                releasePresenceLocks();
+                CcspTraceDebug(("%s:%d, released presence locks \n",__FUNCTION__,__LINE__));
 			}
 		}
 		fclose(fptr);
@@ -1583,7 +1642,7 @@ PLmObjectHostIPAddress Host_AddIPAddress (PLmObjectHost pHost, char *ipAddress, 
 	{
 		pCur = Add_Update_IPv6Address(pHost,ipAddress,ARP_IPv6);
     }
-    Hosts_UpdateDeviceIntoPresenceDetection(pHost,TRUE);
+    Hosts_UpdateDeviceIntoPresenceDetection(pHost,TRUE, FALSE);
 	return pCur;
 }
 
@@ -1604,9 +1663,12 @@ static void _set_comment_ (LM_cmd_comment_t *cmd)
     
     pHost = Hosts_FindHostByPhysAddress(mac);
     if(pHost){
+        CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
 		pthread_mutex_lock(&LmHostObjectMutex);
+        CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         LanManager_CheckCloneCopy(&(pHost->pStringParaValue[LM_HOST_Comments]), cmd->comment);
 		pthread_mutex_unlock(&LmHostObjectMutex);
+        CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
     }
     
 
@@ -1910,7 +1972,9 @@ static void _get_hosts_info_cfunc(int fd, void* recv_buf, int buf_size)
     }
 */
 
+    CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
     pthread_mutex_lock(&LmHostObjectMutex);
+    CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
     hosts->count = lmHosts.numHost;
 
     for(i = 0; i < hosts->count; i++){
@@ -1919,6 +1983,7 @@ static void _get_hosts_info_cfunc(int fd, void* recv_buf, int buf_size)
         _get_host_info(pDestHost, pHost);
     }
     pthread_mutex_unlock(&LmHostObjectMutex);
+    CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
 
     len = (hosts->count)*sizeof(LM_host_t) + sizeof(int);
     write(fd, hosts, len);
@@ -1936,7 +2001,9 @@ static void _get_host_by_mac_cfunc(int fd, void* recv_buf, int buf_size)
         return;
     memset(&result, 0, sizeof(result));
     snprintf(mac,sizeof(mac)/sizeof(mac[0]), "%02x:%02x:%02x:%02x:%02x:%02x", cmd->mac[0], cmd->mac[1], cmd->mac[2], cmd->mac[3], cmd->mac[4], cmd->mac[5]);
+    CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
     pthread_mutex_lock(&LmHostObjectMutex);
+    CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
     pHost = Hosts_FindHostByPhysAddress(mac);
     if(pHost){
         result.result = LM_CMD_RESULT_OK;
@@ -1945,6 +2012,7 @@ static void _get_host_by_mac_cfunc(int fd, void* recv_buf, int buf_size)
         result.result = LM_CMD_RESULT_NOT_FOUND;
     }
     pthread_mutex_unlock(&LmHostObjectMutex);
+    CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
     write(fd, &result, sizeof(result));
 }
 
@@ -1970,12 +2038,15 @@ static void _set_comment_cfunc(int fd, void* recv_buf, int buf_size)
 	goto END;
 
     /* But if this device is in LmObject list, update the comments value */
+    CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
     pthread_mutex_lock(&LmHostObjectMutex);
+    CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
     pHost = Hosts_FindHostByPhysAddress(mac);
     if(pHost){
         LanManager_CheckCloneCopy( &(pHost->pStringParaValue[LM_HOST_Comments]) , cmd->comment);
     }
     pthread_mutex_unlock(&LmHostObjectMutex);
+    CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
     result.result = LM_CMD_RESULT_OK;
 
 END:
@@ -1991,7 +2062,9 @@ static inline void _get_online_device_cfunc(int fd, void* recv_buf, int buf_size
     LM_cmd_common_result_t result;
     PLmObjectHostIPAddress pIP4;
     memset(&result, 0, sizeof(result));
+    CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
     pthread_mutex_lock(&LmHostObjectMutex);
+    CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
     for(i = 0; i < lmHosts.numHost; i++){
         if(TRUE == lmHosts.hostArray[i]->bBoolParaValue[LM_HOST_ActiveId]){
             /* Do NOT count TrueStaticIP client */
@@ -2009,6 +2082,7 @@ static inline void _get_online_device_cfunc(int fd, void* recv_buf, int buf_size
         }
     }
     pthread_mutex_unlock(&LmHostObjectMutex);
+    CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
     result.result = LM_CMD_RESULT_OK;
     result.data.online_num = num;
     write(fd, &result, sizeof(result));
@@ -2173,7 +2247,9 @@ void Hosts_SyncWifi()
 
             if ( pHost )
             {
-			pthread_mutex_lock(&LmHostObjectMutex);           	
+                CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
+			pthread_mutex_lock(&LmHostObjectMutex);
+                CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
 #ifdef USE_NOTIFY_COMPONENT
 			if(hosts[i].Status)
 			{
@@ -2196,6 +2272,7 @@ void Hosts_SyncWifi()
 			LanManager_CheckCloneCopy(&(pHost->pStringParaValue[LM_HOST_X_RDKCENTRAL_COM_Parent]), getFullDeviceMac());
 			LanManager_CheckCloneCopy(&(pHost->pStringParaValue[LM_HOST_X_RDKCENTRAL_COM_DeviceType]), " ");
 			pthread_mutex_unlock(&LmHostObjectMutex);
+            CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
             }
         }
         //pthread_mutex_unlock(&LmHostObjectMutex);
@@ -2268,10 +2345,18 @@ static void *Event_HandlerThread(void *threadid)
             /* CID 339816 String not null terminated */
             EthHost.MacAddr[sizeof(EthHost.MacAddr) - 1] = '\0';
 
+            CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
             pthread_mutex_lock(&LmHostObjectMutex);
+            CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
             pHost = Hosts_FindHostByPhysAddress(EthHost.MacAddr);
-            if ( !pHost ) 
-            {    pHost = Hosts_AddHostByPhysAddress(EthHost.MacAddr);
+            if ( !pHost )
+            {
+                 CcspTraceDebug(("%s:%d, Acquiring PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
+                 pthread_mutex_lock(&PresenceDetectionMutex);
+                 CcspTraceDebug(("%s:%d, Acquired PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
+                 pHost = Hosts_AddHostByPhysAddress(EthHost.MacAddr);
+                 pthread_mutex_unlock(&PresenceDetectionMutex);
+                 CcspTraceDebug(("%s:%d, unlocked PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
 
                 if ( pHost )
                 {
@@ -2284,6 +2369,7 @@ static void *Event_HandlerThread(void *threadid)
                 else
                 {
                     pthread_mutex_unlock(&LmHostObjectMutex);
+                    CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
                     continue;
                 }      
             }
@@ -2308,28 +2394,39 @@ static void *Event_HandlerThread(void *threadid)
             LanManager_CheckCloneCopy(&(pHost->pStringParaValue[LM_HOST_X_RDKCENTRAL_COM_Parent]), getFullDeviceMac());
             LanManager_CheckCloneCopy(&(pHost->pStringParaValue[LM_HOST_X_RDKCENTRAL_COM_DeviceType]), "empty");
             pthread_mutex_unlock(&LmHostObjectMutex);
+            CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
 
             if(EthHost.Active && do_dhcpsync)
             {
                 Hosts_SyncDHCP();
+                CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
                 pthread_mutex_lock(&LmHostObjectMutex);
+                CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
                 pHost = Hosts_FindHostByPhysAddress(EthHost.MacAddr);
                 if (pHost && pHost->pStringParaValue[LM_HOST_PhysAddressId] && pHost->pStringParaValue[LM_HOST_IPAddressId])
                 {
                     CcspTraceWarning(("RDKB_CONNECTED_CLIENTS: Client type is Ethernet, MacAddress is %s IP from DNSMASQ is %s \n",pHost->pStringParaValue[LM_HOST_PhysAddressId],pHost->pStringParaValue[LM_HOST_IPAddressId]));
                 }
                 pthread_mutex_unlock(&LmHostObjectMutex);
+                CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
             }
 
         }
         else if(EventMsg.MsgType == MSG_TYPE_WIFI)
         {
             memcpy(&hosts,EventMsg.Msg,sizeof(hosts));
+            CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
             pthread_mutex_lock(&LmHostObjectMutex);
+            CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
             pHost = Hosts_FindHostByPhysAddress((char*)hosts.phyAddr);
             if ( !pHost )
             {
+                CcspTraceDebug(("%s:%d, Acquiring PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
+                pthread_mutex_lock(&PresenceDetectionMutex);
+                CcspTraceDebug(("%s:%d, Acquired PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
                 pHost = Hosts_AddHostByPhysAddress((char*)hosts.phyAddr);
+                pthread_mutex_unlock(&PresenceDetectionMutex);
+                CcspTraceDebug(("%s:%d, unlocked PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
                 if ( pHost )
                 {
                     if ( pHost->pStringParaValue[LM_HOST_Layer1InterfaceId] )
@@ -2341,6 +2438,7 @@ static void *Event_HandlerThread(void *threadid)
                 else
                 {
                     pthread_mutex_unlock(&LmHostObjectMutex);
+                    CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
                     continue;
                 }   
                 
@@ -2385,17 +2483,21 @@ static void *Event_HandlerThread(void *threadid)
             LanManager_CheckCloneCopy(&(pHost->pStringParaValue[LM_HOST_X_RDKCENTRAL_COM_Parent]), getFullDeviceMac());
             LanManager_CheckCloneCopy(&(pHost->pStringParaValue[LM_HOST_X_RDKCENTRAL_COM_DeviceType]), " ");
             pthread_mutex_unlock(&LmHostObjectMutex);
+            CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
 
             if(hosts.Status && do_dhcpsync) 
             {
                 Hosts_SyncDHCP();
+                CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
                 pthread_mutex_lock(&LmHostObjectMutex);
+                CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
                 pHost = Hosts_FindHostByPhysAddress((char *)hosts.phyAddr);
                 if (pHost && pHost->pStringParaValue[LM_HOST_PhysAddressId] && pHost->pStringParaValue[LM_HOST_IPAddressId])
                 {
                     CcspTraceWarning(("RDKB_CONNECTED_CLIENTS: Client type is WiFi, MacAddress is %s IP from DNSMASQ is %s \n",pHost->pStringParaValue[LM_HOST_PhysAddressId],pHost->pStringParaValue[LM_HOST_IPAddressId])); 
                 }
                 pthread_mutex_unlock(&LmHostObjectMutex);
+                CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
             }
 
         }
@@ -2403,7 +2505,9 @@ static void *Event_HandlerThread(void *threadid)
         else if(EventMsg.MsgType == MSG_TYPE_MOCA)
         {
             memcpy(&mhosts,EventMsg.Msg,sizeof(mhosts));
+            CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
             pthread_mutex_lock(&LmHostObjectMutex);
+            CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
             pHost = Hosts_FindHostByPhysAddress((char *)mhosts.phyAddr);
             if ( !pHost )
             {
@@ -2420,6 +2524,7 @@ static void *Event_HandlerThread(void *threadid)
                 else
                 {
                     pthread_mutex_unlock(&LmHostObjectMutex);
+                    CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
                     continue;
                 }   
             }
@@ -2452,11 +2557,14 @@ static void *Event_HandlerThread(void *threadid)
                 LM_SET_ACTIVE_STATE_TIME(pHost, FALSE);
             }       
             pthread_mutex_unlock(&LmHostObjectMutex);
+            CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
 
            if(mhosts.Status && do_dhcpsync)
             {
                 Hosts_SyncDHCP();
+                CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
                 pthread_mutex_lock(&LmHostObjectMutex);
+                CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
                 pHost = Hosts_FindHostByPhysAddress((char *)mhosts.phyAddr);
                 if (pHost && pHost->pStringParaValue[LM_HOST_PhysAddressId] && pHost->pStringParaValue[LM_HOST_IPAddressId])
                 {
@@ -2464,42 +2572,30 @@ static void *Event_HandlerThread(void *threadid)
                 }
 
                 pthread_mutex_unlock(&LmHostObjectMutex);
+                CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
             }
             
         }
 #endif
-        else if (MSG_TYPE_PRESENCE_ADD == EventMsg.MsgType)
-        {
-            Hosts_CheckAndUpdatePresenceDeviceMac (EventMsg.Msg,TRUE);
-        }
-        else if (MSG_TYPE_PRESENCE_REMOVE == EventMsg.MsgType)
-        {
-            Hosts_CheckAndUpdatePresenceDeviceMac (EventMsg.Msg,FALSE);
-        }
         else if (MSG_TYPE_RFC == EventMsg.MsgType)
-        {   
+        {
             if (!strcmp(EventMsg.Msg,"true"))
             {
-                Hosts_EnablePresenceDetectionTask();
+                if (0 == Hosts_EnablePresenceDetectionTask())
+                {
+                    CcspTraceDebug(("%s:%d, Acquiring presence locks \n",__FUNCTION__,__LINE__));
+                    acquirePresencelocks();
+                    CcspTraceDebug(("%s:%d, Acquired presence locks \n",__FUNCTION__,__LINE__));
+                    addHostsToPresenceTable();
+                    releasePresenceLocks();
+                    CcspTraceDebug(("%s:%d, released presence locks \n",__FUNCTION__,__LINE__));
+                }
             }
             else
             {
                 Hosts_DisablePresenceDetectionTask();
             }
         }
-        else if (MSG_TYPE_PRESENCE_NOTIFICATION == EventMsg.MsgType)
-        {
-            LmPresenceNotifyInfo info;
-            memset(&info, 0, sizeof(LmPresenceNotifyInfo));
-            memcpy(&info,EventMsg.Msg,sizeof(LmPresenceNotifyInfo));
-            pHost = Hosts_FindHostByPhysAddress(info.physaddress);
-            if (pHost)
-            {
-                pthread_mutex_lock(&LmHostObjectMutex);
-                Hosts_PresenceHandling(pHost,info.status);
-                pthread_mutex_unlock(&LmHostObjectMutex);
-            }
-        }        
 
     } while(1);
    pthread_exit(NULL);
@@ -2518,7 +2614,9 @@ static void Hosts_SyncArp (void)
     lm_wrapper_get_arp_entries("brlan0", &count, &hosts);
     if (count > 0)
     {
-        pthread_mutex_lock(&LmHostObjectMutex);
+        CcspTraceDebug(("%s:%d, Acquiring presence locks \n",__FUNCTION__,__LINE__));
+        acquirePresencelocks ();
+        CcspTraceDebug(("%s:%d, Acquired presence locks \n",__FUNCTION__,__LINE__));
 
         for (i = 0; i < count; i++)
         {
@@ -2576,7 +2674,8 @@ static void Hosts_SyncArp (void)
             }
         }
 
-        pthread_mutex_unlock(&LmHostObjectMutex);
+        releasePresenceLocks();
+        CcspTraceDebug(("%s:%d, released presence locks \n",__FUNCTION__,__LINE__));
     }
 
     if ( hosts )
@@ -2615,7 +2714,9 @@ static void *Hosts_LoggingThread(void *args)
 
 	while(1)
 	{
+        CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
 		pthread_mutex_lock(&LmHostObjectMutex);
+        CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
 		TotalDevCount = lmHosts.numHost;
 
 		for ( i = 0; i < lmHosts.numHost; i++ )
@@ -2665,6 +2766,7 @@ static void *Hosts_LoggingThread(void *args)
 			}
 		}
 		pthread_mutex_unlock(&LmHostObjectMutex);
+        CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
 		TotalOffLineDev = TotalDevCount - TotalOnlineDev;
 		
 		CcspTraceWarning(("------------------------AssociatedClientsInfo-----------------------\n"));
@@ -2719,9 +2821,12 @@ static void *Hosts_StatSyncThreadFunc(void *args)
         {
             PRINTD("\n%s bridge mode, remove all host information\n", __FUNCTION__);
             bridgemode = TRUE;
-            pthread_mutex_lock(&LmHostObjectMutex);
+            CcspTraceDebug(("%s:%d, Acquiring presence locks \n",__FUNCTION__,__LINE__));
+            acquirePresencelocks();
+            CcspTraceDebug(("%s:%d, Acquired presence locks \n",__FUNCTION__,__LINE__));
             Hosts_RmHosts();
-            pthread_mutex_unlock(&LmHostObjectMutex);
+            releasePresenceLocks();
+            CcspTraceDebug(("%s:%d, released presence locks \n",__FUNCTION__,__LINE__));
             sleep(30);
         }
         else
@@ -3174,7 +3279,25 @@ void LM_main (void)
     syscfg_get( NULL, "PresenceDetectEnabled", buf, sizeof(buf));
     if (!strcmp(buf,"true"))
     {
-        Hosts_EnablePresenceDetectionTask();
+        if (0 == Hosts_EnablePresenceDetectionTask())
+        {
+            BOOL bConfiguredMacListIsSet = FALSE;
+            CcspTraceDebug(("%s:%d, Acquiring presence locks \n",__FUNCTION__,__LINE__));
+            acquirePresencelocks();
+            CcspTraceDebug(("%s:%d, Acquired presence locks \n",__FUNCTION__,__LINE__));
+            getConfiguredMaclistStatus(&bConfiguredMacListIsSet);
+            if (TRUE == bConfiguredMacListIsSet)
+            {
+                CcspTraceWarning(("[%s] [%d] Configured Mac List is Set\n", __FUNCTION__, __LINE__));
+            }
+            else
+            {
+                CcspTraceWarning(("[%s] [%d] Adding all hosts to presence table\n", __FUNCTION__, __LINE__));
+                addHostsToPresenceTable();
+            }
+            releasePresenceLocks();
+            CcspTraceDebug(("%s:%d, released presence locks \n",__FUNCTION__,__LINE__));
+        }
     }
     //pthread_join(Hosts_StatSyncThread, &status);
     //pthread_join(Hosts_CmdThread, &status);
@@ -3295,7 +3418,9 @@ int LM_get_host_info()
 #endif
 	_init_DM_List(&g_DHCPv4ListNum, &g_pDHCPv4List, "Device.DHCPv4.Server.Pool.1.Client.", "Chaddr");
 
-	pthread_mutex_lock(&LmHostObjectMutex); 
+    CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
+	pthread_mutex_lock(&LmHostObjectMutex);
+    CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
 
 	for(i = 0; i<lmHosts.numHost; i++){
 
@@ -3322,7 +3447,8 @@ int LM_get_host_info()
 		
 	}
 
-	pthread_mutex_unlock(&LmHostObjectMutex); 
+	pthread_mutex_unlock(&LmHostObjectMutex);
+    CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
 	return 0;
 }
 
@@ -3868,7 +3994,6 @@ int Hosts_EnablePresenceDetectionTask()
     ret_val = Hosts_InitPresenceDetection();
     if (0 == ret_val)
     {
-        Hosts_RegisterPresenceClbk(Hosts_PresenceDetectionClbkFunc);
         Hosts_UpdatePresenceDetectionParam(&lmHosts.param_val,HOST_PRESENCE_PARAM_ALL);
         Hosts_StartPresenceDetection();
         Sendmsg_dnsmasq(TRUE);
@@ -3892,7 +4017,9 @@ int Hosts_DisablePresenceDetectionTask()
     // clear all param related to presence.
     Sendmsg_dnsmasq(FALSE);
     syscfg_set(NULL, "notify_presence_webpa", "false");
+    CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
     pthread_mutex_lock(&LmHostObjectMutex);
+    CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
     lmHosts.enablePresence = FALSE;
     for(i = 0; i < lmHosts.numHost; i++)
     {
@@ -3919,6 +4046,7 @@ int Hosts_DisablePresenceDetectionTask()
         }
     }
     pthread_mutex_unlock(&LmHostObjectMutex);
+    CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
     syscfg_commit();
     memset(&param,0,sizeof(LmHostPresenceDetectionParam));
     Hosts_UpdatePresenceDetectionParam(&param,HOST_PRESENCE_PARAM_ALL);
@@ -3952,11 +4080,14 @@ int Hosts_GetPresenceParamFromSysDb(LmHostPresenceDetectionParam *paramOut)
 {
     char result[16];
     //CIDs 330412,330410,330411,330413,330414: Data race condition (MISSING_LOCK)
+    CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
     pthread_mutex_lock(&LmHostObjectMutex);
+    CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
 
     if (!paramOut)
     {
         pthread_mutex_unlock(&LmHostObjectMutex);
+        CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         return -1;
     }
 
@@ -3976,10 +4107,11 @@ int Hosts_GetPresenceParamFromSysDb(LmHostPresenceDetectionParam *paramOut)
     paramOut->bkgrndjoinInterval = atol(result);
 
     pthread_mutex_unlock(&LmHostObjectMutex);
+    CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
     return 0;
 }
 
-int Hosts_UpdateDeviceIntoPresenceDetection(PLmObjectHost pHost, BOOL isIpAddressUpdate)
+int Hosts_UpdateDeviceIntoPresenceDetection(PLmObjectHost pHost, BOOL isIpAddressUpdate, BOOL bIsMacConfigurationEnabled)
 {
     LmPresenceDetectionInfo status;
     memset(&status, 0, sizeof(LmPresenceDetectionInfo));
@@ -4011,35 +4143,6 @@ int Hosts_UpdateDeviceIntoPresenceDetection(PLmObjectHost pHost, BOOL isIpAddres
         if (status.ipv6Active)
         {
             memset(status.ipv6,0,sizeof(status.ipv6));
-            pIpAddrList = LM_GetIPArr_FromIndex(pHost,2,IP_V6); 
-            if (pIpAddrList)
-            {
-                if (pIpAddrList->pStringParaValue[LM_HOST_IPAddress_IPAddressId])
-                {
-                    char* ipadd = pIpAddrList->pStringParaValue[LM_HOST_IPAddress_IPAddressId];
-                    if (strcmp(ipadd," ") && strcmp(ipadd,"EMPTY"))
-                    {
-                        rc = strcpy_s (status.ipv6, sizeof(status.ipv6),pIpAddrList->pStringParaValue[LM_HOST_IPAddress_IPAddressId]);
-                        ERR_CHK(rc);
-                    }
-                }
-            }
-            if (0 == strlen(status.ipv6))
-            {
-                pIpAddrList = LM_GetIPArr_FromIndex(pHost,0,IP_V6); 
-                if (pIpAddrList)
-                {
-                    if (pIpAddrList->pStringParaValue[LM_HOST_IPAddress_IPAddressId])
-                    {
-                        char* ipadd = pIpAddrList->pStringParaValue[LM_HOST_IPAddress_IPAddressId];
-                        if (strcmp(ipadd," ") && strcmp(ipadd,"EMPTY"))
-                        {
-                            rc = strcpy_s (status.ipv6, sizeof(status.ipv6) , pIpAddrList->pStringParaValue[LM_HOST_IPAddress_IPAddressId]);
-                            ERR_CHK(rc);
-                        }
-                    }
-                }
-            }
             if (0 == strlen(status.ipv6))
             {
                 pIpAddrList = LM_GetIPArr_FromIndex(pHost,1,IP_V6); // Local link address starts with "fe80"
@@ -4064,26 +4167,50 @@ int Hosts_UpdateDeviceIntoPresenceDetection(PLmObjectHost pHost, BOOL isIpAddres
             ERR_CHK(rc);
         }
     }
-    Hosts_UpdatePresenceDetectionStatus(&status);
+    Hosts_UpdatePresenceDetectionStatus(&status, bIsMacConfigurationEnabled);
     return 0;
 }
 
 BOOL Hosts_CheckAndUpdatePresenceDeviceMac(char *Mac, BOOL val)
 {
     if (!Mac || !lmHosts.enablePresence)
-        return FALSE;     
-    pthread_mutex_lock(&LmHostObjectMutex);    
+        return FALSE;
+    CcspTraceDebug(("%s:%d, Acquiring presence locks \n",__FUNCTION__,__LINE__));
+    acquirePresencelocks();
+    CcspTraceDebug(("%s:%d, Acquired presence locks \n",__FUNCTION__,__LINE__));
     PLmObjectHost pHost = Hosts_FindHostByPhysAddress(Mac);
     if (pHost)
     {
+        BOOL bConfiguredMacListIsSet = FALSE;
         char tmpmac[64];
         char dbParam[128];
         int ret = 0;
-        pHost->bBoolParaValue[LM_HOST_PresenceNotificationEnabledId] = val;        
         snprintf(tmpmac,sizeof(tmpmac),"%s",Mac);
         LanManager_StringToLower(tmpmac);
         snprintf(dbParam,sizeof(dbParam), "PDE_%s",tmpmac);
-        Hosts_UpdateDeviceIntoPresenceDetection(pHost,FALSE);
+
+        CcspTraceWarning(("%s:%d, Mac %s, val %d\n", __FUNCTION__, __LINE__, Mac, val));
+        getConfiguredMaclistStatus(&bConfiguredMacListIsSet);
+        if (FALSE == bConfiguredMacListIsSet)
+        {
+            if (TRUE == val)
+            {
+                CcspTraceWarning(("%s:%d, resetPresenceDetectionList\n", __FUNCTION__, __LINE__));
+                resetPresenceDetectionList(tmpmac);
+            }
+            else if (FALSE == val)
+            {
+                if (FALSE == Hosts_GetPresenceNotificationEnableStatus(Mac))
+                {
+                    CcspTraceWarning(("RDKB_PRESENCE:  Mac %s Not exist in detection list \n",Mac));
+                    releasePresenceLocks();
+                    CcspTraceDebug(("%s:%d, released presence locks \n",__FUNCTION__,__LINE__));
+                    return TRUE;
+                }
+            }
+        }
+        pHost->bBoolParaValue[LM_HOST_PresenceNotificationEnabledId] = val;
+        ret = Hosts_UpdateDeviceIntoPresenceDetection(pHost,FALSE, TRUE);
         if (val)
         {
             ret = syscfg_set(NULL, dbParam , "true");
@@ -4098,17 +4225,20 @@ BOOL Hosts_CheckAndUpdatePresenceDeviceMac(char *Mac, BOOL val)
         }
         else
         {
-            pthread_mutex_unlock(&LmHostObjectMutex);
+            releasePresenceLocks();
+            CcspTraceDebug(("%s:%d, released presence locks \n",__FUNCTION__,__LINE__));
             return FALSE;
         }
     }
     else
     {
         //Not found in host table
-        pthread_mutex_unlock(&LmHostObjectMutex);
+        releasePresenceLocks();
+        CcspTraceDebug(("%s:%d, released presence locks \n",__FUNCTION__,__LINE__));
         return FALSE;
     }
-    pthread_mutex_unlock(&LmHostObjectMutex);
+    releasePresenceLocks();
+    CcspTraceDebug(("%s:%d, released presence locks \n",__FUNCTION__,__LINE__));
     return TRUE;
 }
 
@@ -4196,66 +4326,6 @@ int Hosts_PresenceHandling(PLmObjectHost pHost,HostPresenceDetection presencesta
     return 0;
 }
 
-BOOL Presencedetection_DmlNotifyMac(char *mac,BOOL isNeedToAdd)
-{
-    EventQData EventMsg;
-    mqd_t mq;
-    char buffer[MAX_SIZE];
-    errno_t rc = -1;
-    mq = mq_open(EVENT_QUEUE_NAME, O_WRONLY);
-    if (!((mqd_t)-1 != mq)) {
-        CcspTraceError(("%s:%d: ", __FUNCTION__, __LINE__));
-        perror("((mqd_t)-1 != mq");
-        return FALSE;
-    }
-
-    memset(buffer, 0, MAX_SIZE);
-
-    if (isNeedToAdd)
-    {
-        EventMsg.MsgType = MSG_TYPE_PRESENCE_ADD;
-    }
-    else
-    {
-        EventMsg.MsgType = MSG_TYPE_PRESENCE_REMOVE;
-    }
-    if (mac)
-    {
-         PLmObjectHost pHost = NULL;
-         pthread_mutex_lock(&LmHostObjectMutex);
-         if(!lmHosts.enablePresence)
-         {
-            pthread_mutex_unlock(&LmHostObjectMutex);
-            return FALSE;
-         }
-         pHost = Hosts_FindHostByPhysAddress(mac);        
-         if (!pHost)
-         {
-            pthread_mutex_unlock(&LmHostObjectMutex);
-            return FALSE;
-         }
-        pthread_mutex_unlock(&LmHostObjectMutex);
-        rc = strcpy_s(EventMsg.Msg, sizeof(EventMsg.Msg),mac);
-        ERR_CHK(rc);
-    }
-    else
-    {
-        return FALSE;
-    }
-    memcpy(buffer,&EventMsg,sizeof(EventMsg));
-    if (!(0 <= mq_send(mq, buffer, MAX_SIZE, 0))) {
-        CcspTraceError(("%s:%d: ", __FUNCTION__, __LINE__));
-        perror("(0 <= mq_send(mq, buffer, MAX_SIZE, 0))");
-        return FALSE;
-    }
-    if (!((mqd_t)-1 != mq_close(mq))) {
-        CcspTraceError(("%s:%d: ", __FUNCTION__, __LINE__));
-        perror("((mqd_t)-1 != mq_close(mq))");
-        return FALSE;
-    }
-
-    return TRUE;
-}
 
 void Update_RFC_Presencedetection(BOOL enablePresenceFeature)
 {
@@ -4276,29 +4346,28 @@ void Update_RFC_Presencedetection(BOOL enablePresenceFeature)
         CHECK((mqd_t)-1 != mq_close(mq));
 }
 
-void Hosts_PresenceNotify(PLmPresenceNotifyInfo pinfo)
-{
-        EventQData EventMsg;
-        mqd_t mq;
-        char buffer[MAX_SIZE];
-        if (!pinfo)
-            return;
-        mq = mq_open(EVENT_QUEUE_NAME, O_WRONLY);
-        CHECK((mqd_t)-1 != mq);
-        memset(buffer, 0, MAX_SIZE);
-        EventMsg.MsgType = MSG_TYPE_PRESENCE_NOTIFICATION;
 
-        memcpy(EventMsg.Msg,pinfo,sizeof(LmPresenceNotifyInfo));
-        memcpy(buffer,&EventMsg,sizeof(EventMsg));
-        CHECK(0 <= mq_send(mq, buffer, MAX_SIZE, 0));
-        CHECK((mqd_t)-1 != mq_close(mq));
-}
 
-void Hosts_PresenceDetectionClbkFunc(void *arg)
+void readPresenceFromSyscfg(BOOL * pPresenceEnabled)
 {
-    PLmPresenceNotifyInfo pinfo = (PLmPresenceNotifyInfo) arg;
-    if (pinfo)
+    char cBuf[8];
+    if (NULL == pPresenceEnabled)
     {
-        Hosts_PresenceNotify(pinfo);
+        return;
+    }
+    if (!syscfg_get( NULL, "PresenceDetectEnabled", cBuf, sizeof(cBuf)))
+    {
+        if (strcmp(cBuf,"true") == 0)
+        {
+            *pPresenceEnabled = TRUE;
+        }
+        else
+        {
+            *pPresenceEnabled = FALSE;
+        }
+    }
+    else
+    {
+        *pPresenceEnabled = FALSE;
     }
 }

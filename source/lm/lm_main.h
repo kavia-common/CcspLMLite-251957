@@ -315,13 +315,13 @@ PLmObjectHostIPAddress LM_FindIPv4BaseFromLink( PLmObjectHost pHost, char * ipAd
 BOOL Hosts_GetPresenceNotificationEnableStatus(char *Mac);
 BOOL Hosts_CheckAndUpdatePresenceDeviceMac(char *Mac, BOOL val);
 BOOL Hosts_UpdateSysDb(char *paramName,ULONG uValue);
-void Hosts_PresenceDetectionClbkFunc(void *arg);
-BOOL Presencedetection_DmlNotifyMac(char *mac,BOOL isNeedToAdd);
-void Hosts_PresenceNotify(PLmPresenceNotifyInfo pinfo);
 void Update_RFC_Presencedetection(BOOL enablePresenceFeature);
 int Hosts_PresenceHandling(PLmObjectHost pHost,HostPresenceDetection presencestatus);
-int Hosts_UpdateDeviceIntoPresenceDetection(PLmObjectHost pHost,BOOL val);
+int Hosts_UpdateDeviceIntoPresenceDetection(PLmObjectHost pHost,BOOL val, BOOL bIsMacConfigurationEnabled);
 PLmObjectHostIPAddress LM_GetIPArr_FromIndex(PLmObjectHost pHost, ULONG nIndex, int version);
+void addHostsToPresenceTable(void);
+void acquirePresencelocks(void);
+void releasePresenceLocks(void);
 PLmObjectHost Hosts_FindHostByPhysAddress(char * physAddress);
 PLmObjectHost Hosts_AddHostByPhysAddress(char * physAddress);
 int Hosts_GetPresenceParamFromSysDb(LmHostPresenceDetectionParam *paramOut);
@@ -335,6 +335,7 @@ void MoCA_Server_Sync_Function( char *phyAddr, char *AssociatedDevice, char *ssi
 int LM_get_online_device();
 int LM_get_host_info();
 int LMDmlHostsSetHostComment(char* pMac, char* pComment);
+void readPresenceFromSyscfg(BOOL * pPresenceEnabled);
 #if !defined (RESOURCE_OPTIMIZATION)
 void XHosts_SyncWifi();
 int XLM_get_online_device (void);

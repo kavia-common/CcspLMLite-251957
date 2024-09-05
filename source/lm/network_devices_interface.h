@@ -71,12 +71,10 @@ typedef struct LmPresenceDetectionInfo
     BOOL ipv6Active;
 }LmPresenceDetectionInfo,*PLmPresenceDetectionInfo;
 
-typedef void (*LMHOSTS_DEVICE_PRESENCE_DETECTION_FUNC) (void *arg);
 
-int Hosts_RegisterPresenceClbk(LMHOSTS_DEVICE_PRESENCE_DETECTION_FUNC clbkfunc);
 
 int Hosts_UpdatePresenceDetectionParam(LmHostPresenceDetectionParam *pParam, HostPresenceParamUpdate flag);
-int Hosts_UpdatePresenceDetectionStatus (LmPresenceDetectionInfo *pStatus);
+int Hosts_UpdatePresenceDetectionStatus(LmPresenceDetectionInfo *pStatus, BOOL bIsMacConfigurationEnabled);
 int Hosts_InitPresenceDetection();
 int Hosts_StartPresenceDetection();
 int Hosts_StopPresenceDetection();

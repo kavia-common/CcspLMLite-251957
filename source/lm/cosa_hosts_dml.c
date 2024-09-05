@@ -74,6 +74,7 @@
 #include <syscfg/syscfg.h>
 #include "safec_lib_common.h"
 #include "lm_wrapper.h"
+#include "device_presence_detection.h"
 
 extern LmObjectHosts lmHosts;
 
@@ -161,6 +162,7 @@ static ULONG GetParamStringValue_common (char *pValue, ULONG *pUlSize, char *val
     }
 
     pthread_mutex_unlock (mutex);
+    CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
 
     return (ULONG) rc;
 }
@@ -207,7 +209,7 @@ Hosts_GetParamBoolValue
     UNREFERENCED_PARAMETER(hInsContext);
     char buf[8];
 
-    if (strcmp(ParamName, "X_RDK_WebPA_PresenceNotificationEnable") == 0)
+    if (strcmp(ParamName, "X_RDKCENTRAL-COM_WebPA_PresenceNotificationEnable") == 0)
     {
         syscfg_get( NULL, "notify_presence_webpa", buf, sizeof(buf));
 
@@ -275,7 +277,7 @@ Hosts_SetParamBoolValue
 {
     UNREFERENCED_PARAMETER(hInsContext);
 
-    if (strcmp(ParamName, "X_RDK_WebPA_PresenceNotificationEnable") == 0)
+    if (strcmp(ParamName, "X_RDKCENTRAL-COM_WebPA_PresenceNotificationEnable") == 0)
     {
         char buf[8];
 
@@ -389,41 +391,61 @@ Hosts_GetParamUlongValue
 
     if (strcmp(ParamName, "X_RDKCENTRAL-COM_PresenceLeaveIPv4CheckInterval") == 0)
     {
+        CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         pthread_mutex_lock(&LmHostObjectMutex);
+        CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         *puLong = lmHosts.param_val.ipv4CheckInterval;
         pthread_mutex_unlock(&LmHostObjectMutex);
+        CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         return TRUE;
     }
 
     if (strcmp(ParamName, "X_RDKCENTRAL-COM_PresenceLeaveIPv4Retries") == 0)
     {
+        CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         pthread_mutex_lock(&LmHostObjectMutex);
+        CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         *puLong = lmHosts.param_val.ipv4RetryCount;
-        pthread_mutex_unlock(&LmHostObjectMutex); 
+        pthread_mutex_unlock(&LmHostObjectMutex);
+        CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         return TRUE;
     }
 
     if (strcmp(ParamName, "X_RDKCENTRAL-COM_PresenceLeaveIPv6CheckInterval") == 0)
     {
+        CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         pthread_mutex_lock(&LmHostObjectMutex);
+        CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         *puLong = lmHosts.param_val.ipv6CheckInterval;
-        pthread_mutex_unlock(&LmHostObjectMutex); 
+        pthread_mutex_unlock(&LmHostObjectMutex);
+        CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         return TRUE;
     }
 
     if (strcmp(ParamName, "X_RDKCENTRAL-COM_PresenceLeaveIPv6Retries") == 0)
     {
+        CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         pthread_mutex_lock(&LmHostObjectMutex);
+        CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         *puLong = lmHosts.param_val.ipv6RetryCount;
-        pthread_mutex_unlock(&LmHostObjectMutex);     
+        pthread_mutex_unlock(&LmHostObjectMutex);
+        CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         return TRUE;
     }
 
     if (strcmp(ParamName, "X_RDKCENTRAL-COM_BackgroundPresenceJoinInterval") == 0)
     {
+        CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         pthread_mutex_lock(&LmHostObjectMutex);
+        CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         *puLong = lmHosts.param_val.bkgrndjoinInterval;
-        pthread_mutex_unlock(&LmHostObjectMutex);     
+        pthread_mutex_unlock(&LmHostObjectMutex);
+        CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
+        if (access("/tmp/enablePresenceTableLogging", F_OK)== 0)
+        {
+            CcspTraceWarning(("%s:%d Presence Table logging is enabled\n",__FUNCTION__,__LINE__));
+            printPresenceTable();
+        }
         return TRUE;
     }
 
@@ -479,42 +501,53 @@ Hosts_SetParamUlongValue
     {
         updatePresenceParam = TRUE;
         flag = HOST_PRESENCE_IPV4_ARP_LEAVE_INTERVAL;
+        CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         pthread_mutex_lock(&LmHostObjectMutex);
+        CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         lmHosts.param_val.ipv4CheckInterval = uValue;
     }
     else if (strcmp(ParamName, "X_RDKCENTRAL-COM_PresenceLeaveIPv4Retries") == 0)
     {
         updatePresenceParam = TRUE;
         flag = HOST_PRESENCE_IPV4_RETRY_COUNT;
+        CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         pthread_mutex_lock(&LmHostObjectMutex);
+        CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         lmHosts.param_val.ipv4RetryCount = uValue;
     }
     else if (strcmp(ParamName, "X_RDKCENTRAL-COM_PresenceLeaveIPv6CheckInterval") == 0)
     {
         updatePresenceParam = TRUE;
         flag = HOST_PRESENCE_IPV6_ARP_LEAVE_INTERVAL;
+        CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         pthread_mutex_lock(&LmHostObjectMutex);
+        CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         lmHosts.param_val.ipv6CheckInterval = uValue;
     }
     else if (strcmp(ParamName, "X_RDKCENTRAL-COM_PresenceLeaveIPv6Retries") == 0)
     {
         updatePresenceParam = TRUE;
         flag = HOST_PRESENCE_IPV6_RETRY_COUNT;
+        CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         pthread_mutex_lock(&LmHostObjectMutex);
+        CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         lmHosts.param_val.ipv6RetryCount = uValue;
     }
     else if (strcmp(ParamName, "X_RDKCENTRAL-COM_BackgroundPresenceJoinInterval") == 0)
     {
         updatePresenceParam = TRUE;
         flag = HOST_PRESENCE_BKG_JOIN_INTERVAL;
+        CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         pthread_mutex_lock(&LmHostObjectMutex);
+        CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         lmHosts.param_val.bkgrndjoinInterval = uValue;
     }
 
     if (updatePresenceParam)
     {
-        Hosts_UpdatePresenceDetectionParam (&lmHosts.param_val,flag);
         pthread_mutex_unlock(&LmHostObjectMutex);
+        CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
+        Hosts_UpdatePresenceDetectionParam (&lmHosts.param_val,flag);
         return Hosts_UpdateSysDb(ParamName,uValue);
     }
 
@@ -960,9 +993,12 @@ Host_GetEntryCount
 	UNREFERENCED_PARAMETER(hInsContext);
 	ULONG host_count = 0;
 
+    CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
 	pthread_mutex_lock(&LmHostObjectMutex);
+    CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
 	host_count = lmHosts.numHost;
 	pthread_mutex_unlock(&LmHostObjectMutex);
+    CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
 
 	return host_count;
 }
@@ -1008,10 +1044,13 @@ Host_GetEntry
 	UNREFERENCED_PARAMETER(hInsContext);
 	ANSC_HANDLE host = NULL;	
 
+    CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
 	pthread_mutex_lock(&LmHostObjectMutex);
+    CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
 	*pInsNumber = lmHosts.hostArray[nIndex]->instanceNum;
 	host = (ANSC_HANDLE) (lmHosts.hostArray[nIndex]);
 	pthread_mutex_unlock(&LmHostObjectMutex);
+    CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
 
 	return host;
 }
@@ -1147,18 +1186,24 @@ Host_GetParamBoolValue
     for(i = 0; i < LM_HOST_NumBoolPara; i++) {
         if (strcmp(ParamName, lmHosts.pHostBoolParaName[i]) == 0)
         {
+            CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
             pthread_mutex_lock(&LmHostObjectMutex);
+            CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
             *pBool = pHost->bBoolParaValue[i];
-            pthread_mutex_unlock(&LmHostObjectMutex); 
+            pthread_mutex_unlock(&LmHostObjectMutex);
+            CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
             return TRUE;
         }
     }
 
     if (strcmp(ParamName, "X_CISCO_COM_TrueStaticIPClient") == 0)
     {
+        CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         pthread_mutex_lock(&LmHostObjectMutex);
+        CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         *pBool = pHost->bTrueStaticIPClient;
-        pthread_mutex_unlock(&LmHostObjectMutex); 
+        pthread_mutex_unlock(&LmHostObjectMutex);
+        CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         return TRUE;
     }
 
@@ -1208,7 +1253,9 @@ Host_GetParamIntValue
 
     if (strcmp(ParamName, "X_CISCO_COM_ActiveTime") == 0)
     {
+        CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         pthread_mutex_lock(&LmHostObjectMutex);
+        CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         if(pHost->bBoolParaValue[LM_HOST_ActiveId]){
 	    time_t currentTime = time(NULL);
             if(currentTime > pHost->activityChangeTime){
@@ -1222,13 +1269,16 @@ Host_GetParamIntValue
             pHost->iIntParaValue[LM_HOST_X_CISCO_COM_ActiveTimeId] = 0;
         }
         *pInt = pHost->iIntParaValue[LM_HOST_X_CISCO_COM_ActiveTimeId];
-        pthread_mutex_unlock(&LmHostObjectMutex); 
+        pthread_mutex_unlock(&LmHostObjectMutex);
+        CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         return TRUE;
     }
 
     if (strcmp(ParamName, "X_CISCO_COM_InactiveTime") == 0)
     {
+        CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         pthread_mutex_lock(&LmHostObjectMutex);
+        CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         if(!pHost->bBoolParaValue[LM_HOST_ActiveId]){
             time_t currentTime = time(NULL);
             if(currentTime > pHost->activityChangeTime){
@@ -1242,15 +1292,19 @@ Host_GetParamIntValue
                 pHost->iIntParaValue[LM_HOST_X_CISCO_COM_InactiveTimeId] = 0;
         }
         *pInt = pHost->iIntParaValue[LM_HOST_X_CISCO_COM_InactiveTimeId];
-        pthread_mutex_unlock(&LmHostObjectMutex); 
+        pthread_mutex_unlock(&LmHostObjectMutex);
+        CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         return TRUE;
     }
 
     if (strcmp(ParamName, "X_CISCO_COM_RSSI") == 0)
     {
+        CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         pthread_mutex_lock(&LmHostObjectMutex);
+        CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         *pInt = pHost->iIntParaValue[LM_HOST_X_CISCO_COM_RSSIId];
-        pthread_mutex_unlock(&LmHostObjectMutex); 
+        pthread_mutex_unlock(&LmHostObjectMutex);
+        CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         return TRUE;
     }
 
@@ -1258,7 +1312,9 @@ Host_GetParamIntValue
     {
         time_t currentTime;
 
+        CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         pthread_mutex_lock(&LmHostObjectMutex);
+        CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         currentTime = time(NULL);
         if(pHost->LeaseTime == 0xffffffff){
             *pInt = -1;
@@ -1269,6 +1325,7 @@ Host_GetParamIntValue
         }
 
         pthread_mutex_unlock(&LmHostObjectMutex);
+        CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         return TRUE;
     }
 
@@ -1324,21 +1381,27 @@ Host_GetParamUlongValue
         {
             time_t currentTime;
 
+            CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
             pthread_mutex_lock(&LmHostObjectMutex);
+            CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
             currentTime = time(NULL);
             if(currentTime > pHost->activityChangeTime){
                 *puLong = currentTime - pHost->activityChangeTime;
             }else{
                 *puLong = 0;
             }
-            pthread_mutex_unlock(&LmHostObjectMutex); 
+            pthread_mutex_unlock(&LmHostObjectMutex);
+            CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
             return TRUE;
         }
         else if (strcmp(ParamName, lmHosts.pHostUlongParaName[i]) == 0)
         {
+            CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
             pthread_mutex_lock(&LmHostObjectMutex);
+            CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
             *puLong = pHost->ulUlongParaValue[i];
-            pthread_mutex_unlock(&LmHostObjectMutex); 
+            pthread_mutex_unlock(&LmHostObjectMutex);
+            CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
             return TRUE;
         }
     }
@@ -1421,7 +1484,9 @@ Host_GetParamStringValue
 
     //printf("Host_GetParamStringValue %p, %s\n", hInsContext, ParamName);
 
+    CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
     pthread_mutex_lock (&LmHostObjectMutex);
+    CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
 
     /*
        Note that there two different ways to get Layer3Interface:
@@ -1453,6 +1518,7 @@ Host_GetParamStringValue
             getAddressSource(pHost->pStringParaValue[LM_HOST_PhysAddressId], pValue);
             LanManager_CheckCloneCopy(&(pHost->pStringParaValue[LM_HOST_AddressSource]) , pValue);
             pthread_mutex_unlock(&LmHostObjectMutex);
+            CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
             return 0;
         }
         if(strcmp(ParamName, "IPAddress") == 0)
@@ -1470,6 +1536,7 @@ Host_GetParamStringValue
                 AnscCopyString(pHost->pStringParaValue[LM_HOST_IPAddressId],pValue) ;
             }
             pthread_mutex_unlock(&LmHostObjectMutex);
+            CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
             return 0;
         }
 
@@ -1658,7 +1725,9 @@ Host_SetParamStringValue
 
     if (strcmp(ParamName, "Comments") == 0)
     {
+        CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         pthread_mutex_lock(&LmHostObjectMutex);
+        CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
 
         /* save update to backup */
 #if defined(_HUB4_PRODUCT_REQ_)
@@ -1673,7 +1742,8 @@ Host_SetParamStringValue
 #endif
             LanManager_CheckCloneCopy(&(pHost->pStringParaValue[LM_HOST_Comments]) , pString);
 
-        pthread_mutex_unlock(&LmHostObjectMutex); 
+        pthread_mutex_unlock(&LmHostObjectMutex);
+        CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
         return TRUE;
     }
 
@@ -1682,16 +1752,22 @@ Host_SetParamStringValue
 		/* save update to AddressSource */
 		if( strcasecmp(pString, "DHCP") == 0 )
 		{
+            CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
 			pthread_mutex_lock(&LmHostObjectMutex);
+            CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
 			LanManager_CheckCloneCopy(&(pHost->pStringParaValue[LM_HOST_AddressSource]) , pString);
 			pthread_mutex_unlock(&LmHostObjectMutex);
+            CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
 			return TRUE;
 		}
 		else if ( (strcasecmp(pString, "Static") == 0) || (strcasecmp(pString, "Reserved") == 0) )
 		{
+            CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
 			pthread_mutex_lock(&LmHostObjectMutex);
+            CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
 			LanManager_CheckCloneCopy(&(pHost->pStringParaValue[LM_HOST_AddressSource]) , "Reserved");
 			pthread_mutex_unlock(&LmHostObjectMutex);
+            CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
 			return TRUE;
 		}
 		else
@@ -1860,11 +1936,14 @@ Host_IPv4Address_GetEntryCount
     )
 {
 	ULONG count = 0;		
+    CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
 	pthread_mutex_lock(&LmHostObjectMutex);
+    CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
     PLmObjectHost pHost = (PLmObjectHost) hInsContext;    
     //printf("IPv4Address_GetEntryCount %d\n", pHost->numIPv4Addr);
 	count = pHost->numIPv4Addr;
-	pthread_mutex_unlock(&LmHostObjectMutex);   
+	pthread_mutex_unlock(&LmHostObjectMutex);
+    CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
     return count;
 }
 
@@ -1907,13 +1986,16 @@ Host_IPv4Address_GetEntry
     )
 {
 	PLmObjectHostIPAddress IPArr = NULL;
+    CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
 	pthread_mutex_lock(&LmHostObjectMutex);
+    CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
     PLmObjectHost pHost = (PLmObjectHost) hInsContext;    
     //printf("IPv4Address_GetEntry %p, %ld\n", pHost, nIndex);
 	IPArr = LM_GetIPArr_FromIndex(pHost, nIndex, IP_V4);
 	if(IPArr)
 		*pInsNumber  = nIndex + 1;
-	pthread_mutex_unlock(&LmHostObjectMutex); 
+	pthread_mutex_unlock(&LmHostObjectMutex);
+    CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
     return  (ANSC_HANDLE)IPArr;
 }
 
@@ -2109,7 +2191,9 @@ Host_IPv4Address_GetParamStringValue
 
     //printf("IPv4Address_GetParamStringValue %p, %s\n", hInsContext, ParamName);
 
+    CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
     pthread_mutex_lock(&LmHostObjectMutex);
+    CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
 
     for (i = 0; i < LM_HOST_IPv4Address_NumStringPara; i++)
     {
@@ -2167,11 +2251,14 @@ Host_IPv6Address_GetEntryCount
     )
 {
 	ULONG count = 0;	
+    CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
 	pthread_mutex_lock(&LmHostObjectMutex);
+    CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
     PLmObjectHost pHost = (PLmObjectHost) hInsContext;    
     //printf("IPv6Address_GetEntryCount %d\n", pHost->numIPv6Addr);
 	count = pHost->numIPv6Addr;
 	pthread_mutex_unlock(&LmHostObjectMutex);
+    CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
     return count;
 }
 
@@ -2214,13 +2301,16 @@ Host_IPv6Address_GetEntry
     )
 {
 	PLmObjectHostIPAddress IPArr = NULL;
+    CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
 	pthread_mutex_lock(&LmHostObjectMutex);
+    CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
     PLmObjectHost pHost = (PLmObjectHost) hInsContext;    
     //printf("IPv6Address_GetEntry %p, %ld\n", pHost, nIndex);
 	IPArr = LM_GetIPArr_FromIndex(pHost, nIndex, IP_V6);
 	if(IPArr)
 		*pInsNumber  = nIndex + 1;
 	pthread_mutex_unlock(&LmHostObjectMutex);
+    CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
     return  (ANSC_HANDLE)IPArr;
 }
 
@@ -2416,7 +2506,9 @@ Host_IPv6Address_GetParamStringValue
 
     //printf("IPv6Address_GetParamStringValue %p, %s\n", hInsContext, ParamName);
 
+    CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
     pthread_mutex_lock(&LmHostObjectMutex);
+    CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
 
     for (i = 0; i < LM_HOST_IPv6Address_NumStringPara; i++)
     {

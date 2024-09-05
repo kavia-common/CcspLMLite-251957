@@ -639,7 +639,9 @@ void* StartAssociatedDeviceHarvesting( void *arg )
 
                     int i = 0;
                     CcspLMLiteConsoleTrace(("RDK_LOG_DEBUG, Before Sending to WebPA and AVRO IDWReportingPeriod[%ld]  \n", GetIDWReportingPeriod()));
+                    CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
                     pthread_mutex_lock(&LmHostObjectMutex);
+                    CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
                     int array_size = lmHosts.numHost;
                     if (array_size)
                     {
@@ -655,6 +657,7 @@ void* StartAssociatedDeviceHarvesting( void *arg )
                     }
 
                     pthread_mutex_unlock(&LmHostObjectMutex);
+                    CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
                     delete_list_idw( headnodeprivate );
                     headnodeprivate = NULL;
                 }

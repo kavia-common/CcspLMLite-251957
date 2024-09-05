@@ -18,30 +18,31 @@
 */
 
 #define _GNU_SOURCE
-#include <unistd.h> 
-#include <stdio.h> 
-#include <stdlib.h> 
-#include "ansc_platform.h"
-#include <string.h> 
+#include <unistd.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <errno.h>           // errno, perror()
+#include <string.h>
+#include <ctype.h>
+#include <pthread.h>
+#include <mqueue.h>
 #include <netdb.h>            // struct addrinfo
 #include <sys/types.h>        // needed for socket(), uint8_t, uint16_t
 #include <sys/socket.h>       // needed for socket()
+#include <sys/ioctl.h>        // macro ioctl is defined
 #include <netinet/in.h>       // IPPROTO_RAW, INET_ADDRSTRLEN
 #include <netinet/ip.h>       // IP_MAXPACKET (which is 65535)
-#include <arpa/inet.h>        // inet_pton() and inet_ntop()
-#include <sys/ioctl.h>        // macro ioctl is defined
-#include <net/if.h>           // struct ifreq
 #include <net/ethernet.h>
+#include <net/if.h>           // struct ifreq
+#include <arpa/inet.h>        // inet_pton() and inet_ntop()
 #include <linux/if_ether.h>   // ETH_P_ARP = 0x0806
 #include <linux/if_packet.h>  // struct sockaddr_ll (see man 7 packet)
-#include <pthread.h> 
-#include <errno.h>            // errno, perror()
-#include <sys/socket.h>
 #include <linux/netlink.h>
-#include <unistd.h>
-#include <mqueue.h>
+#include <linux/rtnetlink.h>
+#include "ansc_platform.h"
 #include "device_presence_detection.h"
 #include "lm_util.h"
+#include "lm_main.h"
 #include "syscfg/syscfg.h"
 #include "safec_lib_common.h"
 #include "secure_wrapper.h"
@@ -60,6 +61,14 @@
 
 #define MSG_TYPE_DNS_PRESENCE 7 
 #define DNSMASQ_PRESENCE_QUEUE_NAME  "/presence_queue"
+#define PROCESS_PRESENCE_NOTIFY_QUEUE  "/presence_notify_queue"
+#define PRESENCE_MAX_SIZE 512
+#define BUFF_SIZE 8192
+
+static void presenceDetected(void *arg);
+extern pthread_mutex_t LmHostObjectMutex;
+extern LmObjectHosts lmHosts;
+
 
 typedef struct NDSNotifyInfo
 {
@@ -72,6 +81,9 @@ typedef struct NDSNotifyInfo
 
 PLmDevicePresenceDetectionInfo pDetectionObject = NULL;
 pthread_mutex_t PresenceDetectionMutex;
+
+#if 0
+   /*Reading of NA from netlink sockets is commented currently. In feature it may be required to enable it.*/
 int Neighbourdiscovery_Update(BOOL enable)
 {
     int ret = 0;
@@ -125,14 +137,15 @@ int Neighbourdiscovery_Update(BOOL enable)
 
     return ret;
 }
+#endif
 
 int PresenceDetection_Init()
 {
     int ret = 0;
-
+    char cBuf [8] = {0};
     pDetectionObject =  AnscAllocateMemory(sizeof(LmDevicePresenceDetectionInfo));
     if (pDetectionObject)
-    {        
+    {
         pDetectionObject->ppdevlist = AnscAllocateMemory(MAX_NUM_OF_DEVICE * sizeof(PLmPresenceDeviceInfo));
         if (!pDetectionObject->ppdevlist)
         {   AnscFreeMemory(pDetectionObject);
@@ -142,17 +155,31 @@ int PresenceDetection_Init()
         pthread_mutex_init(&PresenceDetectionMutex,0);
     }
     else
-    {   
+    {
         return -1;
     }
+    if(0 == syscfg_get(NULL, "ConfiguredMacListIsSet", cBuf, sizeof(cBuf)))
+    {
+        pDetectionObject->bConfiguredMacListIsSet = (atoi(cBuf) == 1) ? TRUE : FALSE;
+    }
+    else
+    {
+        pDetectionObject->bConfiguredMacListIsSet = FALSE;
+    }
+    CcspTraceWarning(("%s:%d ConfiguredMacListIsSet:%d\n",__FUNCTION__,__LINE__,pDetectionObject->bConfiguredMacListIsSet));
+#if 0
+   /*Reading of NA from netlink sockets is commented currently. In feature it may be required to enable it.*/
     Neighbourdiscovery_Update(TRUE);
-    return ret;        
+#endif
+    return ret;
 }
 
 int PresenceDetection_DeInit()
 {
     int ret = 0;
+    CcspTraceDebug(("%s:%d, Acquiring PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
     pthread_mutex_lock(&PresenceDetectionMutex);
+    CcspTraceDebug(("%s:%d, Acquired PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
     if (pDetectionObject)
     {
         int index = 0;
@@ -165,44 +192,36 @@ int PresenceDetection_DeInit()
                     AnscFreeMemory(pDetectionObject->ppdevlist[index]);
                     pDetectionObject->ppdevlist[index] = NULL;
                 }
-            }    
+            }
             AnscFreeMemory(pDetectionObject->ppdevlist);
             pDetectionObject->ppdevlist = NULL;
-        } 
+        }
         AnscFreeMemory(pDetectionObject);
         pDetectionObject = NULL;
     }
     pthread_mutex_unlock(&PresenceDetectionMutex);
+    CcspTraceDebug(("%s:%d, unlocked PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
+#if 0
+   /*Reading of NA from netlink sockets is commented currently. In feature it may be required to enable it.*/
     Neighbourdiscovery_Update(FALSE);
+#endif
     return ret;
 }
 
 
 PLmDevicePresenceDetectionInfo GetPresenceDetectionObject()
 {
-    return pDetectionObject;    
+    return pDetectionObject;
 }
 
-int Register_PresenceClbk(DEVICE_PRESENCE_DETECTION_FUNC clbkfunc)
-{
-    int ret_val = -1;
-    PLmDevicePresenceDetectionInfo pobject = NULL;
-    pthread_mutex_lock(&PresenceDetectionMutex);
-    pobject = GetPresenceDetectionObject();
-    if (pobject && clbkfunc)
-    {
-        pobject->clbk = clbkfunc;
-        ret_val = 0;
-    }
-    pthread_mutex_unlock(&PresenceDetectionMutex);
-    return ret_val;
-}
 
 int PresenceDetection_set_ipv4leaveinterval (unsigned int val)
 {
     int ret_val = -1;
     PLmDevicePresenceDetectionInfo pobject = NULL;
+    CcspTraceDebug(("%s:%d, Acquiring PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
     pthread_mutex_lock(&PresenceDetectionMutex);
+    CcspTraceDebug(("%s:%d, Acquired PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
     pobject = GetPresenceDetectionObject();
     if (pobject)
     {
@@ -210,6 +229,7 @@ int PresenceDetection_set_ipv4leaveinterval (unsigned int val)
         ret_val = 0;
     }
     pthread_mutex_unlock(&PresenceDetectionMutex);
+    CcspTraceDebug(("%s:%d, unlocked PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
     return ret_val;
 }
 
@@ -217,7 +237,9 @@ int PresenceDetection_set_ipv6leaveinterval (unsigned int val)
 {
     int ret_val = -1;
     PLmDevicePresenceDetectionInfo pobject = NULL;
+    CcspTraceDebug(("%s:%d, Acquiring PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
     pthread_mutex_lock(&PresenceDetectionMutex);
+    CcspTraceDebug(("%s:%d, Acquired PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
     pobject = GetPresenceDetectionObject();
     if (pobject)
     {
@@ -225,6 +247,7 @@ int PresenceDetection_set_ipv6leaveinterval (unsigned int val)
         ret_val = 0;
     }
     pthread_mutex_unlock(&PresenceDetectionMutex);
+    CcspTraceDebug(("%s:%d, unlocked PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
     return ret_val;
 }
 
@@ -232,7 +255,9 @@ int PresenceDetection_set_bkgndjoininterval (unsigned int val)
 {
     int ret_val = -1;
     PLmDevicePresenceDetectionInfo pobject = NULL;
+    CcspTraceDebug(("%s:%d, Acquiring PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
     pthread_mutex_lock(&PresenceDetectionMutex);
+    CcspTraceDebug(("%s:%d, Acquired PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
     pobject = GetPresenceDetectionObject();
     if (pobject)
     {
@@ -240,6 +265,7 @@ int PresenceDetection_set_bkgndjoininterval (unsigned int val)
         ret_val = 0;
     }
     pthread_mutex_unlock(&PresenceDetectionMutex);
+    CcspTraceDebug(("%s:%d, unlocked PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
     return ret_val;
 }
 
@@ -247,7 +273,9 @@ int PresenceDetection_set_ipv4retrycount (unsigned int val)
 {
     int ret_val = -1;
     PLmDevicePresenceDetectionInfo pobject = NULL;
+    CcspTraceDebug(("%s:%d, Acquiring PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
     pthread_mutex_lock(&PresenceDetectionMutex);
+    CcspTraceDebug(("%s:%d, Acquired PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
     pobject = GetPresenceDetectionObject();
     if (pobject)
     {
@@ -255,6 +283,7 @@ int PresenceDetection_set_ipv4retrycount (unsigned int val)
         ret_val = 0;
     }
     pthread_mutex_unlock(&PresenceDetectionMutex);
+    CcspTraceDebug(("%s:%d, unlocked PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
     return ret_val;
 }
 
@@ -262,14 +291,17 @@ int PresenceDetection_set_ipv6retrycount (unsigned int val)
 {
     int ret_val = -1;
     PLmDevicePresenceDetectionInfo pobject = NULL;
+    CcspTraceDebug(("%s:%d, Acquiring PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
     pthread_mutex_lock(&PresenceDetectionMutex);
+    CcspTraceDebug(("%s:%d, Acquired PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
     pobject = GetPresenceDetectionObject();
     if (pobject)
     {
         pobject->ipv6_num_retries = val;
         ret_val = 0;
-    }    
+    }
     pthread_mutex_unlock(&PresenceDetectionMutex);
+    CcspTraceDebug(("%s:%d, unlocked PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
     return ret_val;
 }
 
@@ -294,16 +326,37 @@ PLmPresenceDeviceInfo FindDeviceByPhysAddress(char * physAddress)
     return NULL;
 }
 
+void printPresenceTable(void)
+{
+    PLmDevicePresenceDetectionInfo pDevPresenceDetectObject = NULL;
+    CcspTraceDebug(("%s:%d, Acquiring PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
+    pthread_mutex_lock(&PresenceDetectionMutex);
+    CcspTraceDebug(("%s:%d, Acquired PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
+    pDevPresenceDetectObject = GetPresenceDetectionObject();
+    if (NULL != pDevPresenceDetectObject)
+    {
+        int i = 0;
+        for(i = 0; i<pDevPresenceDetectObject->numOfDevice; i++)
+        {
+            if (pDevPresenceDetectObject->ppdevlist && pDevPresenceDetectObject->ppdevlist[i])
+            {
+                CcspTraceInfo(("RDKB_PRESENCE:  Mac %s, ipv4Active:%d, ipv6Active:%d, ipv4:%s, ipv6:%s\n",pDevPresenceDetectObject->ppdevlist[i]->mac,
+                    pDevPresenceDetectObject->ppdevlist[i]->ipv4Active,pDevPresenceDetectObject->ppdevlist[i]->ipv6Active,pDevPresenceDetectObject->ppdevlist[i]->ipv4,pDevPresenceDetectObject->ppdevlist[i]->ipv6));
+            }
+        }
+    }
+    pthread_mutex_unlock(&PresenceDetectionMutex);
+    CcspTraceDebug(("%s:%d, unlocked PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
+}
 
-int PresenceDetection_AddDevice(LmPresenceDeviceInfo *pinfo)
+int PresenceDetection_AddDevice(LmPresenceDeviceInfo *pinfo, BOOL bIsMacConfigurationEnabled)
 {
     int ret_val = -1;
     PLmDevicePresenceDetectionInfo pobject = NULL;
     PLmPresenceDeviceInfo pDev = NULL;
     if (!pinfo)
         return ret_val;
-    pthread_mutex_lock(&PresenceDetectionMutex);
-    pDev = FindDeviceByPhysAddress(pinfo->mac);    
+    pDev = FindDeviceByPhysAddress(pinfo->mac);
     if (pDev)
     {
         CcspTraceDebug(("RDKB_PRESENCE: Mac %s already exist !!! \n",pinfo->mac));
@@ -314,10 +367,9 @@ int PresenceDetection_AddDevice(LmPresenceDeviceInfo *pinfo)
         }
         if (pinfo->ipv6Active && (!pDev->ipv6Active))
         {
-            pDev->ipv6Active = pinfo->ipv6Active;        
+            pDev->ipv6Active = pinfo->ipv6Active;
             strncpy(pDev->ipv6,pinfo->ipv6,sizeof(pDev->ipv6));
         }
-        pthread_mutex_unlock(&PresenceDetectionMutex);
         return 0;
     }
     pobject = GetPresenceDetectionObject();
@@ -336,18 +388,24 @@ int PresenceDetection_AddDevice(LmPresenceDeviceInfo *pinfo)
                     pDev->ipv4_retry_count = 0;
                     pDev->ipv6_retry_count = 0;
                     pobject->ppdevlist[pobject->numOfDevice] = pDev;
+                    if ((TRUE == bIsMacConfigurationEnabled) && (FALSE == pobject->bConfiguredMacListIsSet))
+                    {
+                        pobject->bConfiguredMacListIsSet = TRUE;
+                        syscfg_set_commit(NULL, "ConfiguredMacListIsSet", "1");
+                        CcspTraceWarning(("%s:%d ConfiguredMacListIsSet is set to TRUE\n",__FUNCTION__,__LINE__));
+                    }
                     CcspTraceWarning(("RDKB_PRESENCE:  Mac %s Added into detection list \n",pDev->mac));
-                     ++pobject->numOfDevice;
-                    ret_val = 0;                
+                    ++pobject->numOfDevice;
+                    CcspTraceWarning(("RDKB_PRESENCE:  numOfDevice:%d\n",pobject->numOfDevice));
+                    ret_val = 0;
                 }
             }
         }
     }
-    pthread_mutex_unlock(&PresenceDetectionMutex);
     return ret_val;
 }
 
-int PresenceDetection_RemoveDevice(char *mac)
+int PresenceDetection_RemoveDevice(char *mac, BOOL bIsMacConfigurationEnabled)
 {
     int ret_val = -1;
     int index = 0;
@@ -356,11 +414,8 @@ int PresenceDetection_RemoveDevice(char *mac)
     PLmPresenceDeviceInfo pDev = NULL;
     if (!mac)
         return ret_val;
-    pthread_mutex_lock(&PresenceDetectionMutex);
     pobject = GetPresenceDetectionObject();
-    if (!pobject) {      
-        /*CID: 135540 Missing unlock*/ 
-        pthread_mutex_unlock(&PresenceDetectionMutex);
+    if (!pobject) {
         return ret_val;
     }
     for(i = 0; i<pobject->numOfDevice; i++)
@@ -379,7 +434,6 @@ int PresenceDetection_RemoveDevice(char *mac)
     if (!pDev)
     {
         CcspTraceWarning(("RDKB_PRESENCE:  Mac %s Not exist in detection list \n",mac));
-        pthread_mutex_unlock(&PresenceDetectionMutex);
         return 0;
     }
 
@@ -402,14 +456,279 @@ int PresenceDetection_RemoveDevice(char *mac)
          pobject->ppdevlist[pobject->numOfDevice - 1] = NULL;
         --pobject->numOfDevice;
     }
-
-    pthread_mutex_unlock(&PresenceDetectionMutex);
+    if ((TRUE == bIsMacConfigurationEnabled) && ( 0 == pobject->numOfDevice) && (TRUE == pobject->bConfiguredMacListIsSet))
+    {
+        pobject->bConfiguredMacListIsSet = FALSE;
+        syscfg_set_commit(NULL, "ConfiguredMacListIsSet", "0");
+        CcspTraceWarning(("%s:%d ConfiguredMacListIsSet is set to FALSE\n",__FUNCTION__,__LINE__));
+    }
+    if ((TRUE == bIsMacConfigurationEnabled) && ( 0 == pobject->numOfDevice))
+    {
+        CcspTraceWarning(("%s:%d Configured Mac list is empty, so resetting the presence detection list\n",__FUNCTION__,__LINE__));
+        addHostsToPresenceTable();
+    }
     return ret_val;
 }
 
-int sendIpv4ArpMessage(PLmDevicePresenceDetectionInfo pobject,BOOL bactiveclient)
+void getConfiguredMaclistStatus(BOOL *pVar)
 {
-    int i, status, frame_length, sd, bytes;
+    PLmDevicePresenceDetectionInfo pobject = NULL;
+    if (NULL == pVar)
+    {
+        CcspTraceWarning(("%s:%d Invalid input parameter\n",__FUNCTION__,__LINE__));
+        return;
+    }
+    pobject = GetPresenceDetectionObject();
+    if (NULL != pobject)
+    {
+        *pVar = pobject->bConfiguredMacListIsSet;
+    }
+    else
+    {
+        CcspTraceWarning(("%s:%d Presence Detection Object is NULL,Reading from Syscfg\n",__FUNCTION__,__LINE__));
+        char cBuf [8] = {0};
+        if(0 == syscfg_get(NULL, "ConfiguredMacListIsSet", cBuf, sizeof(cBuf)))
+        {
+            *pVar = (atoi(cBuf) == 1) ? TRUE : FALSE;
+        }
+        else
+        {
+            *pVar = FALSE;
+        }
+    }
+    CcspTraceWarning(("%s:%d ConfiguredMacListIsSet:%d\n",__FUNCTION__,__LINE__,*pVar));
+}
+
+void resetPresenceDetectionList(char * pMac)
+{
+    bool bIsMacPresent = FALSE;
+    int iIndex = -1;
+    PLmPresenceDeviceInfo pPresenceDeviceInfo = NULL;
+    PLmDevicePresenceDetectionInfo pDevicePresenceDetectInfo = NULL;
+
+    if (NULL == pMac)
+    {
+        CcspTraceWarning(("%s:%d Invalid input parameter\n",__FUNCTION__,__LINE__));
+        return;
+    }
+
+    pDevicePresenceDetectInfo = GetPresenceDetectionObject();
+    if (NULL != pDevicePresenceDetectInfo)
+    {
+        for(int iCount = 0; iCount  < pDevicePresenceDetectInfo->numOfDevice; iCount++)
+        {
+            if ((NULL != pDevicePresenceDetectInfo->ppdevlist) && (NULL != pDevicePresenceDetectInfo->ppdevlist[iCount]))
+            {
+                pPresenceDeviceInfo = pDevicePresenceDetectInfo->ppdevlist[iCount];
+                if (0 != strcmp(pPresenceDeviceInfo->mac,pMac))
+                {
+                    PLmObjectHost pHost = Hosts_FindHostByPhysAddress(pPresenceDeviceInfo->mac);
+                    if (NULL != pHost)
+                    {
+                        pHost->bBoolParaValue[LM_HOST_PresenceNotificationEnabledId] = FALSE;
+                        pHost->bBoolParaValue[LM_HOST_PresenceActiveId] = FALSE;
+                    }
+                    if (0 == iCount)
+                        continue;
+                    AnscFreeMemory(pDevicePresenceDetectInfo->ppdevlist[iCount]);
+                    pDevicePresenceDetectInfo->ppdevlist[iCount] = NULL;
+                    CcspTraceWarning(("%s:%d, Mac:%s is removed from the No Config list\n",__FUNCTION__,__LINE__,pPresenceDeviceInfo->mac));
+                }
+                else
+                {
+                    iIndex = iCount;
+                    CcspTraceWarning(("%s:%d, Mac:%s is already present in the No Config list\n",__FUNCTION__,__LINE__,pMac));
+                    bIsMacPresent = TRUE;
+                }
+            }
+        }
+        if (FALSE == bIsMacPresent)
+        {
+            CcspTraceWarning(("%s:%d, Mac:%s is not present in the No config list\n",__FUNCTION__,__LINE__,pMac));
+            pDevicePresenceDetectInfo->numOfDevice = 0;
+            if ((NULL != pDevicePresenceDetectInfo->ppdevlist) && (NULL != pDevicePresenceDetectInfo->ppdevlist[0]))
+            {
+                pPresenceDeviceInfo = pDevicePresenceDetectInfo->ppdevlist[0];
+                PLmObjectHost pHost = Hosts_FindHostByPhysAddress(pPresenceDeviceInfo->mac);
+                if (NULL != pHost)
+                {
+                    pHost->bBoolParaValue[LM_HOST_PresenceNotificationEnabledId] = FALSE;
+                    pHost->bBoolParaValue[LM_HOST_PresenceActiveId] = FALSE;
+                }
+                AnscFreeMemory(pDevicePresenceDetectInfo->ppdevlist[0]);
+                pDevicePresenceDetectInfo->ppdevlist[0] = NULL;
+            }
+        }
+        else
+        {
+            if (0 == iIndex)
+            {
+                pDevicePresenceDetectInfo->numOfDevice = 1;
+            }
+            else if (-1 != iIndex)
+            {
+                memcpy(pDevicePresenceDetectInfo->ppdevlist[0],pDevicePresenceDetectInfo->ppdevlist[iIndex],sizeof(LmPresenceDeviceInfo));
+                pDevicePresenceDetectInfo->numOfDevice = 1;
+                AnscFreeMemory(pDevicePresenceDetectInfo->ppdevlist[iIndex]);
+                pDevicePresenceDetectInfo->ppdevlist[iIndex] = NULL;
+            }
+            if ( 1 == pDevicePresenceDetectInfo->numOfDevice)
+            {
+                pDevicePresenceDetectInfo->bConfiguredMacListIsSet = TRUE;
+                syscfg_set_commit(NULL, "ConfiguredMacListIsSet", "1");
+                CcspTraceWarning(("%s:%d ConfiguredMacListIsSet is set to TRUE\n",__FUNCTION__,__LINE__));
+            }
+            CcspTraceWarning(("%s:%d, Mac:%s is present at index %d\n",__FUNCTION__,__LINE__,pMac, iIndex));
+        }
+    }
+}
+
+static int addAttribute(struct nlmsghdr *pNlMsgHdr, unsigned int uiMaxLen, int iType, const void * pVoidData, int iDataLen)
+{
+    if ((NULL == pNlMsgHdr) || (NULL == pVoidData) || (iDataLen <= 0))
+    {
+        CcspTraceError (("%s:%d Invalid input parameter\n",__FUNCTION__,__LINE__));
+        return -1;
+    }
+    int iLen = RTA_LENGTH(iDataLen);
+    if (NLMSG_ALIGN(pNlMsgHdr->nlmsg_len) + RTA_ALIGN(iLen) > uiMaxLen)
+    {
+        CcspTraceError (("%s:%d, Netlink message exceeds bufer size\n",__FUNCTION__,__LINE__));
+        return -1;
+    }
+
+    struct rtattr * pRtAttribute = (struct rtattr *) ((char *) pNlMsgHdr + NLMSG_ALIGN(pNlMsgHdr->nlmsg_len));
+    pRtAttribute->rta_type = iType;
+    pRtAttribute->rta_len = iLen;
+    memcpy (RTA_DATA(pRtAttribute),pVoidData, iDataLen);
+    pNlMsgHdr->nlmsg_len = NLMSG_ALIGN(pNlMsgHdr->nlmsg_len) + RTA_ALIGN(iLen);
+    return 0;
+}
+
+static int sendNetlinkMessage(int iSocketFd, struct nlmsghdr * pNlMsgHdr)
+{
+    if ((NULL == pNlMsgHdr) || (iSocketFd < 0))
+    {
+        CcspTraceError (("%s:%d Invalid input parameter\n",__FUNCTION__,__LINE__));
+        return -1;
+    }
+    struct sockaddr_nl sockAddrForNetlink = {0};
+    sockAddrForNetlink.nl_family = AF_NETLINK;
+
+    struct iovec iov = {
+        .iov_base = (void*)pNlMsgHdr,
+        .iov_len = pNlMsgHdr->nlmsg_len,
+    };
+
+    struct msghdr msgHdr = {
+        .msg_name = (void*)&sockAddrForNetlink,
+        .msg_namelen = sizeof(sockAddrForNetlink),
+        .msg_iov = &iov,
+        .msg_iovlen = 1,
+    };
+
+    if (sendmsg(iSocketFd, &msgHdr, 0) < 0)
+    {
+        CcspTraceError (("%s:%d Failed to send message\n",__FUNCTION__,__LINE__));
+        return -1;
+    }
+    return 0;
+}
+
+void sendProbeRequest (int iIpVersion, char * pIpAddress, char * pIface)
+{
+#define PROBE_BUFF_SIZE 256
+    if ((NULL == pIpAddress) || (NULL == pIface))
+    {
+        CcspTraceError(("%s:%d Invalid input parameter\n",__FUNCTION__,__LINE__));
+        return;
+    }
+
+    int iSocketFd = socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE);
+    if (iSocketFd < 0)
+    {
+        CcspTraceError(("%s:%d Failed to create socket\n",__FUNCTION__,__LINE__));
+        return;
+    }
+
+    char cBuffer[PROBE_BUFF_SIZE] = {0};
+    struct nlmsghdr *pNetlinkMsgHdr = (struct nlmsghdr *)cBuffer;
+    struct ndmsg *pNeighDetectionMsg = (struct ndmsg *)NLMSG_DATA(pNetlinkMsgHdr);
+
+    pNetlinkMsgHdr->nlmsg_len = NLMSG_LENGTH(sizeof(struct ndmsg));
+    pNetlinkMsgHdr->nlmsg_type = RTM_NEWNEIGH;
+    pNetlinkMsgHdr->nlmsg_flags = NLM_F_REQUEST | NLM_F_REPLACE;
+    pNetlinkMsgHdr->nlmsg_seq =1;
+    pNetlinkMsgHdr->nlmsg_pid = getpid();
+
+    memset(pNeighDetectionMsg, 0, sizeof(struct ndmsg));
+    if (IPV4 == iIpVersion)
+    {
+        pNeighDetectionMsg->ndm_family = AF_INET;
+    }
+    else if (IPV6 == iIpVersion)
+    {
+        pNeighDetectionMsg->ndm_family = AF_INET6;
+    }
+    pNeighDetectionMsg->ndm_state = NUD_PROBE;
+    pNeighDetectionMsg->ndm_ifindex = if_nametoindex(pIface);
+
+    if (0 == pNeighDetectionMsg->ndm_ifindex)
+    {
+        CcspTraceError(("%s:%d Failed to get interface index\n",__FUNCTION__,__LINE__));
+        close(iSocketFd);
+        return;
+    }
+    pNeighDetectionMsg->ndm_flags = 0;
+    pNeighDetectionMsg->ndm_type = RTN_UNICAST;
+
+    if (IPV4 == iIpVersion)
+    {
+        struct in_addr inAddr = {0};
+        if (inet_pton(AF_INET, pIpAddress, &inAddr) <= 0)
+        {
+            CcspTraceError (("%s:%d Failed to convert IP address\n",__FUNCTION__,__LINE__));
+            close(iSocketFd);
+            return;
+        }
+        if (addAttribute(pNetlinkMsgHdr, PROBE_BUFF_SIZE, NDA_DST, &inAddr, sizeof(struct in_addr)) < 0)
+        {
+            CcspTraceError (("%s:%d Failed to add attribute\n",__FUNCTION__,__LINE__));
+            close(iSocketFd);
+            return;
+        }
+    }
+    else if (IPV6 == iIpVersion)
+    {
+        struct in6_addr in6Addr = {0};
+        if (inet_pton(AF_INET6, pIpAddress, &in6Addr) <= 0)
+        {
+            CcspTraceError (("%s:%d Failed to convert IP address\n",__FUNCTION__,__LINE__));
+            close(iSocketFd);
+            return;
+        }
+        if (addAttribute(pNetlinkMsgHdr, PROBE_BUFF_SIZE, NDA_DST, &in6Addr, sizeof(struct in6_addr)) < 0)
+        {
+            CcspTraceError (("%s:%d Failed to add attribute\n",__FUNCTION__,__LINE__));
+            close(iSocketFd);
+            return;
+        }
+    }
+
+    if (sendNetlinkMessage(iSocketFd, pNetlinkMsgHdr) < 0)
+    {
+        CcspTraceError(("%s:%d Failed to send netlink message\n",__FUNCTION__,__LINE__));
+        close(iSocketFd);
+        return;
+    }
+    CcspTraceInfo(("%s:%d, Probe request sent for IP:%s on interface:%s\n",__FUNCTION__,__LINE__,pIpAddress,pIface));
+    close(iSocketFd);
+    return;
+}
+
+int sendIpv4ArpMessage(PLmDevicePresenceDetectionInfo pobject,BOOL bactiveclient, BOOL bSendProbe)
+{
+    int status, frame_length, sd, bytes;
     char *interface, *target, *src_ip;
     arp_hdr arphdr;
     uint8_t *src_mac, *dst_mac, *ether_frame;
@@ -422,52 +741,70 @@ int sendIpv4ArpMessage(PLmDevicePresenceDetectionInfo pobject,BOOL bactiveclient
 
     if (pobject)
     {
-        for(i = 0; i<pobject->numOfDevice; i++)
+        for(int iCount= 0; iCount < pobject->numOfDevice; iCount++)
         {
-            if (pobject->ppdevlist && pobject->ppdevlist[i])
+            if (pobject->ppdevlist && pobject->ppdevlist[iCount])
             {
-                PLmPresenceDeviceInfo obj = pobject->ppdevlist[i];
+                PLmPresenceDeviceInfo obj = pobject->ppdevlist[iCount];
                 if ((!obj->ipv4Active) || (obj->currentActive != bactiveclient))
+                {
                     continue;
+                }
                 ++obj->ipv4_retry_count;
                 if (obj->ipv4_retry_count > pobject->ipv4_num_retries)
                 {
-                    obj->ipv4_state = STATE_LEAVE_DETECTED;
-                    if (obj->ipv6Active && (obj->ipv6_state != STATE_LEAVE_DETECTED))
+                    CcspTraceDebug(("%s:%d, retryCount:%d\n",__FUNCTION__,__LINE__,obj->ipv4_retry_count));
+                    CcspTraceDebug(("%s:%d, Mac:%s, ipv4 leave detected\n",__FUNCTION__,__LINE__,obj->mac));
+                    if (obj->ipv6Active && (obj->ipv6_state != STATE_LEAVE_DETECTED && obj->ipv6_state != STATE_PRESENCE_DETECTION_NONE))
                     {
+                        obj->ipv4_state = STATE_LEAVE_DETECTED;
+                        obj->ipv4_retry_count = 0;
+                        CcspTraceInfo(("%s:%d, Mac:%s, ipv6 is active\n",__FUNCTION__,__LINE__,obj->mac));
                         continue;
                     }
-                    obj->ipv4_retry_count = 0;
-                    obj->currentActive = FALSE;
-                    // trigger leave callback
-                    if (pobject->clbk)
+                    if ((TRUE == obj->currentActive) && (STATE_LEAVE_DETECTED != obj->ipv4_state && STATE_PRESENCE_DETECTION_NONE != obj->ipv4_state))
                     {
-                        pobject->clbk(obj);
+                        obj->currentActive = FALSE;
+                        obj->ipv4_state = STATE_LEAVE_DETECTED;
+                        obj->ipv4_retry_count = 0;
+                        // trigger leave callback
+                        CcspTraceInfo(("%s:%d, Mac:%s, leave detected\n",__FUNCTION__,__LINE__,obj->mac));
+                        presenceDetected(obj);
+                        continue;
                     }
-                    continue;
-                }               
-
-                /* In IPV4 only case, To identify accurate presence leave 
+                }
+#if 0
+                /* In IPV4 only case, To identify accurate presence leave
                  * reset IPV4 status and remove IPV4 entry from ARP.
                  * If device is in connected state for ipv4 case, ARP will updated again.
                  * otherwise this device will be in-active.
                  */
                 if (obj->currentActive)
                 {
-                    if (obj->ipv4Active && (!obj->ipv6Active))
+                    if (obj->ipv4Active && (pobj->ipv6_state == STATE_LEAVE_DETECTED))
                     {
                         int ret =0;
                         char buf1[64];
                         syscfg_get(NULL, "lan_ifname", buf1, sizeof(buf1));
+                        CcspTraceInfo (("%s:%d, Mac:%s, ipv4 only case, deleting arp entry\n",__FUNCTION__,__LINE__,obj->mac));
                         ret = v_secure_system("ip neigh del %s dev %s",obj->ipv4,buf1);
                         if(ret !=0)
                         {
-                             CcspTraceDebug(("Failed in executing the command via v_secure_system ret: %d \n",ret));
+                             CcspTraceError(("Failed in executing the command via v_secure_system ret: %d \n",ret));
                         }
-
                     }
                 }
- 
+#endif
+                if (TRUE == bSendProbe)
+                {
+                    char cBuf[64] = {0};
+                    syscfg_get(NULL, "lan_ifname", cBuf, sizeof(cBuf));
+                    if ( 0 == strlen(cBuf))
+                    {
+                        snprintf(cBuf,sizeof(cBuf),"%s","brlan0");
+                    }
+                    sendProbeRequest(IPV4, obj->ipv4,cBuf);
+                }
                 // Allocate memory for various arrays.
                 src_mac = allocate_ustrmem (6);
                 dst_mac = allocate_ustrmem (6);
@@ -487,7 +824,9 @@ int sendIpv4ArpMessage(PLmDevicePresenceDetectionInfo pobject,BOOL bactiveclient
                 // Submit request for a socket descriptor to look up interface.               
                 if ((sd = socket (AF_INET, SOCK_RAW, IPPROTO_RAW)) < 0) {
                     perror ("socket() failed to get socket descriptor for using ioctl() ");
-                    exit (EXIT_FAILURE);
+                    CcspTraceError (("%s:%d, socket() failed to get socket descriptor for using ioctl()\n",__FUNCTION__,__LINE__));
+                    //exit (EXIT_FAILURE);
+                    goto freeResources;
                 }
 
                 // Use ioctl() to look up interface name and get its MAC address.
@@ -495,6 +834,7 @@ int sendIpv4ArpMessage(PLmDevicePresenceDetectionInfo pobject,BOOL bactiveclient
                 snprintf (ifr.ifr_name, sizeof (ifr.ifr_name), "%s", interface);
                 if (ioctl (sd, SIOCGIFHWADDR, &ifr) < 0) {
                     perror ("ioctl() failed to get source MAC address ");
+                    CcspTraceError(("%s:%d, ioctl() failed to get source MAC address\n",__FUNCTION__,__LINE__));
                     //return (EXIT_FAILURE);
                 }
                 close (sd);
@@ -504,7 +844,7 @@ int sendIpv4ArpMessage(PLmDevicePresenceDetectionInfo pobject,BOOL bactiveclient
 
                 // Report source MAC address to stdout.
                 printf ("MAC address for interface %s is ", interface);
-                for (i=0; i<5; i++) {
+                for (int i=0; i<5; i++) {
                     printf ("%02x:", src_mac[i]);
                 }
                 printf ("%02x\n", src_mac[5]);
@@ -514,15 +854,17 @@ int sendIpv4ArpMessage(PLmDevicePresenceDetectionInfo pobject,BOOL bactiveclient
                 memset (&device, 0, sizeof (device));
                 if ((device.sll_ifindex = if_nametoindex (interface)) == 0) {
                     perror ("if_nametoindex() failed to obtain interface index ");
-                    exit (EXIT_FAILURE);
+                    CcspTraceError (("%s:%d, if_nametoindex() failed to obtain interface index\n",__FUNCTION__,__LINE__));
+                    //exit (EXIT_FAILURE);
+                    goto freeResources;
                 }
-                printf ("Index for interface %s is %i\n", interface, device.sll_ifindex);
+                //printf ("Index for interface %s is %i\n", interface, device.sll_ifindex);
 
                 // Set destination MAC address: broadcast address
                 memset (dst_mac, 0xff, 6 * sizeof (uint8_t));
 
                 // Source IPv4 address:  you need to fill this out
-                syscfg_get( NULL, "lan_ipaddr", buf, sizeof(buf));        
+                syscfg_get( NULL, "lan_ipaddr", buf, sizeof(buf));
                 rc = strcpy_s (src_ip, INET_ADDRSTRLEN ,buf);
                 ERR_CHK(rc);
 
@@ -541,13 +883,17 @@ int sendIpv4ArpMessage(PLmDevicePresenceDetectionInfo pobject,BOOL bactiveclient
                 /*CID:67299 Argument cannot be negative*/
                 if ((status = inet_pton (AF_INET, src_ip, &arphdr.sender_ip)) != 1) {
                     fprintf (stderr, "inet_pton() failed for source IP address.\nError message: %d - %s", status, strerror(errno));
-                    exit (EXIT_FAILURE);
+                    CcspTraceError(("%s:%d, inet_pton() failed for source IP address.\nError message: %d - %s\n",__FUNCTION__,__LINE__,status,strerror(errno)));
+                    //exit (EXIT_FAILURE);
+                    goto freeResources;
                 }
 
                 // Resolve target using getaddrinfo().
                 if ((status = getaddrinfo (target, NULL, &hints, &res)) != 0) {
                     fprintf (stderr, "getaddrinfo() failed: %s\n", gai_strerror (status));
-                    exit (EXIT_FAILURE);
+                    CcspTraceError(("%s:%d, getaddrinfo() failed: %s\n",__FUNCTION__,__LINE__,gai_strerror (status)));
+                    //exit (EXIT_FAILURE);
+                    goto freeResources;
                 }
                 ipv4 = (struct sockaddr_in *) res->ai_addr;
                 memcpy (&arphdr.target_ip, &ipv4->sin_addr, 4 * sizeof (uint8_t));
@@ -609,19 +955,23 @@ int sendIpv4ArpMessage(PLmDevicePresenceDetectionInfo pobject,BOOL bactiveclient
                 // Submit request for a raw socket descriptor.
                 if ((sd = socket (PF_PACKET, SOCK_RAW, htons (ETH_P_ALL))) < 0) {
                     perror ("socket() failed ");
-                    exit (EXIT_FAILURE);
+                    CcspTraceError(("%s:%d, socket() failed\n",__FUNCTION__,__LINE__));
+                    //exit (EXIT_FAILURE);
+                    goto freeResources;
                 }
 
                 // Send ethernet frame to socket.
                 if ((bytes = sendto (sd, ether_frame, frame_length, 0, (struct sockaddr *) &device, sizeof (device))) <= 0) {
                     perror ("sendto() failed");
-                    exit (EXIT_FAILURE);
+                    CcspTraceError(("%s:%d, sendto() failed\n",__FUNCTION__,__LINE__));
+                    //exit (EXIT_FAILURE);
                 }
 
                 // Close socket descriptor.
                 close (sd);
                 // }
                 // Free allocated memory.
+    freeResources:
                 free (src_mac);
                 free (dst_mac);
                 free (ether_frame);
@@ -640,49 +990,66 @@ void *Send_arp_ipv4_thread (void *args)
     PLmDevicePresenceDetectionInfo pobject = NULL;
     unsigned int ActiveClientsecs = 0;
     unsigned int InActiveClientsecs = 0;
+    unsigned int uiNumberOfSecs = 0;
     pobject = GetPresenceDetectionObject();
     /*CID: 68372 Dereference after null check*/
     /*CID: 65919 Dereference before null check*/
     if (!pobject)
-         return NULL;
+        return NULL;
     ++pobject->task_count;
     pthread_detach(pthread_self());
+    BOOL bSendProbe = FALSE;
     while (pobject->taskState != STATE_DETECTION_TASK_STOP)
     {
-            pthread_mutex_lock(&PresenceDetectionMutex);
-            if (pobject->ipv4_leave_detection_interval)
+        CcspTraceDebug(("%s:%d, Acquiring PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
+        pthread_mutex_lock(&PresenceDetectionMutex);
+        CcspTraceDebug(("%s:%d, Acquired PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
+
+        if (pobject->ipv4_leave_detection_interval == uiNumberOfSecs)
+        {
+            bSendProbe = TRUE;
+        }
+
+        if ((pobject->ipv4_num_retries * pobject->ipv4_leave_detection_interval) == uiNumberOfSecs)
+        {
+            uiNumberOfSecs = 0;
+        }
+        if (pobject->ipv4_leave_detection_interval)
+        {
+            if (ActiveClientsecs && (0 == (ActiveClientsecs % pobject->ipv4_leave_detection_interval)))
             {
-                if (ActiveClientsecs && (0 == (ActiveClientsecs % pobject->ipv4_leave_detection_interval)))
-                {
-                    sendIpv4ArpMessage(pobject,TRUE); // send message to Active client
-                    ActiveClientsecs = 0;
-                }
-            } 
-            else
-            {
+                CcspTraceDebug(("%s:%d, Send Arp message to Active client\n",__FUNCTION__,__LINE__));
+                sendIpv4ArpMessage(pobject,TRUE, bSendProbe); // send message to Active client
                 ActiveClientsecs = 0;
-            }  
-        
-            if (pobject->bkgnd_join_detection_interval)
-            {
-                if ( InActiveClientsecs  && (0 == (InActiveClientsecs % pobject->bkgnd_join_detection_interval)))
-                {
-                    sendIpv4ArpMessage(pobject,FALSE); // send message to InActive client
-                    InActiveClientsecs = 0;
-                }
+                bSendProbe = FALSE;
             }
-            else
+        }
+        else
+        {
+            ActiveClientsecs = 0;
+        }
+        if (pobject->bkgnd_join_detection_interval)
+        {
+            if ( InActiveClientsecs  && (0 == (InActiveClientsecs % pobject->bkgnd_join_detection_interval)))
             {
+                sendIpv4ArpMessage(pobject,FALSE, FALSE); // send message to InActive client
                 InActiveClientsecs = 0;
-            }            
-            pthread_mutex_unlock(&PresenceDetectionMutex);
-        
-        sleep(1);        
+            }
+        }
+        else
+        {
+            InActiveClientsecs = 0;
+        }
+        pthread_mutex_unlock(&PresenceDetectionMutex);
+        CcspTraceDebug(("%s:%d, unlocked PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
+
+        sleep(1);
         ++ActiveClientsecs;
+        ++uiNumberOfSecs;
         ++InActiveClientsecs;
     }
     if (pobject->task_count > 0)
-    --pobject->task_count;
+        --pobject->task_count;
     return args;
 }
 
@@ -696,32 +1063,27 @@ void *ReceiveArp_Thread(void *args)
     pthread_detach(pthread_self());
     while(pobject && (pobject->taskState != STATE_DETECTION_TASK_STOP))
     {
-        FILE *arpCache = NULL; 
         char output[ARP_BUFFER_LEN];
         char buf[64];
-        int ret = 0;
+        char cLine [256] = {0};
 
         syscfg_get(NULL, "lan_ifname", buf, sizeof(buf));
-        ret = v_secure_system("arp -i %s -an > "PRESENCE_ARP_CACHE,buf);
-        if(ret !=0)
+        snprintf(cLine,sizeof(cLine),"arp -i %s -an",buf);
+        FILE *fpArpTable = popen(cLine,"r");
+        if(NULL == fpArpTable)
         {
-             CcspTraceDebug(("Failed in executing the command via v_secure_system ret: %d \n",ret));
+            CcspTraceError(("%s:%d, Failed to execute the command %s\n",__FUNCTION__,__LINE__,cLine));
+            sleep(10);
+            continue;
         }
-
-        arpCache = fopen(PRESENCE_ARP_CACHE, "r");
-        if (!arpCache)
+        else
         {
-            perror("Arp Cache: Failed to open file \"" PRESENCE_ARP_CACHE "\"");
-            return NULL;
+            while(fgets(output, sizeof(output), fpArpTable)!=NULL)
+            {
+                Handle_RecieveArpCache(output);
+            }
+            pclose(fpArpTable);
         }
-
-        while(fgets(output, sizeof(output), arpCache)!=NULL)
-        {
-            pthread_mutex_lock(&PresenceDetectionMutex);
-            Handle_RecieveArpCache(output);
-            pthread_mutex_unlock(&PresenceDetectionMutex);
-        }
-        fclose(arpCache);
         sleep(10);
     }
     if (pobject && (pobject->task_count > 0))
@@ -751,13 +1113,92 @@ int  getipaddressfromarp(char *inputline,char *output, int out_len)
     }
     return -1;
 }
+#if 0
+// Function to extract IP, status, and interface name
+void extract_info(const char *input, char *ip, char *status, char *interface,int iMaxLen)
+{
+     if (!input || !ip || !status || !interface)
+        return;
 
+    const char *ip_start = strchr(input, '(');
+    const char *ip_end = strchr(input, ')');
+    const char *status_start = strstr(input, "<");
+    const char *status_end = strstr(input, ">");
+    const char *iface_start = strstr(input, "on ");
+
+    // Extract IP address
+    if (ip_start && ip_end && ip_end > ip_start)
+    {
+        strncpy(ip, ip_start + 1, ip_end - ip_start - 1);
+        ip[ip_end - ip_start - 1] = '\0';
+    }
+    // Extract status
+    if (status_start && status_end && status_end > status_start)
+    {
+        strncpy(status, status_start, status_end - status_start + 1);
+        status[status_end - status_start + 1] = '\0';
+    }
+    // Extract interface name
+    if (iface_start)
+    {
+        strncpy(interface, iface_start + 3, iMaxLen - 1); // Skip "on "
+        interface[strcspn(interface, "\n")] = '\0'; // Remove trailing newline if present
+    }
+}
+
+int readIpv4NeighShow(FILE * fpToNeighTable, const char *cIfaceName, char *cObjIpv4)
+{
+    int result = 0;
+
+    if (!cIfaceName || !cObjIpv4 || !fpToNeighTable)
+        return -1;
+
+    char cLine[256] = {0};
+    char cInterface[64] = {0};
+    char cIPv4[64] = {0};
+    while (fgets(cLine, sizeof(cLine), fpToNeighTable))
+    {
+        char *pDevStart = strstr(cLine, "dev");
+        char *pStatusStart = strstr(cLine, "FAILED");
+        strncpy(cIPv4, cLine, pDevStart - cLine);
+        cIPv4[pDevStart - cLine] = '\0';
+        int iIpv4StrLen = strlen(cIPv4);
+        while (iIpv4StrLen > 0 && (cIPv4[iIpv4StrLen - 1] == ' '))
+        {
+            cIPv4[iIpv4StrLen - 1] = '\0';
+            iIpv4StrLen = strlen(cIPv4);
+        }
+
+        if (pDevStart && pStatusStart)
+        {
+            char *pIfaceStart = pDevStart + 4; // skip dev
+            strncpy(cInterface, pIfaceStart, pStatusStart - pIfaceStart - 1);
+            cInterface[pStatusStart - pIfaceStart - 1] = '\0';
+        }
+
+        if (pStatusStart && (0 == strcmp(cIPv4, cObjIpv4)) && (0 == strcmp(cInterface, cIfaceName)))
+        {
+            result = 1;
+            break;
+        }
+    }
+    return result;
+}
+#endif
 int Handle_RecieveArpCache(char *line)
 {
     int i = 0;
+    BOOL bJoinDetected = FALSE;
+
     PLmDevicePresenceDetectionInfo pobject = NULL;
     if (!line)
         return -1;
+    char cIfaceName[64] = {0};
+    syscfg_get(NULL, "lan_ifname", cIfaceName, sizeof(cIfaceName));
+    if (strlen(cIfaceName) == 0)
+    {
+        snprintf(cIfaceName,sizeof(cIfaceName),"brlan0");
+    }
     pobject = GetPresenceDetectionObject();
     if (pobject)
     {
@@ -765,12 +1206,21 @@ int Handle_RecieveArpCache(char *line)
         {
             if (pobject->ppdevlist && pobject->ppdevlist[i])
             {
-                PLmPresenceDeviceInfo pobj = pobject->ppdevlist[i];                
+                CcspTraceDebug(("%s:%d, Acquiring PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
+                pthread_mutex_lock(&PresenceDetectionMutex);
+                CcspTraceDebug(("%s:%d, Acquired PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
+                PLmPresenceDeviceInfo pobj = pobject->ppdevlist[i];
                 if(strcasestr(line, pobj->mac))
                 {
                     PLmPresenceDeviceInfo pobj = pobject->ppdevlist[i];
                     int retval = 0;
                     char buf[IPV4_SIZE];
+                    if ((STATE_PRESENCE_DETECTION_NONE == pobj->ipv4_state || STATE_LEAVE_DETECTED == pobj->ipv4_state) &&
+                        (STATE_PRESENCE_DETECTION_NONE == pobj->ipv6_state || STATE_LEAVE_DETECTED == pobj->ipv6_state))
+                    {
+                        CcspTraceInfo(("%s:%d, Arp Join detected for mac %s\n",__FUNCTION__,__LINE__,pobj->mac));
+                        bJoinDetected = TRUE;
+                    }
                     pobj->ipv4Active = TRUE;
                     pobj->currentActive = TRUE;
                     pobj->ipv4_retry_count = 0;
@@ -783,23 +1233,103 @@ int Handle_RecieveArpCache(char *line)
                         strncpy(pobj->ipv4,buf,sizeof(pobj->ipv4)-1);
                         pobj->ipv4[sizeof(pobj->ipv4)-1] = '\0';
                     }
-                    // trigger join callback            
-                    if (pobject->clbk)
+                    // trigger join callback
+                    LmPresenceDeviceInfo lmPresenceObj = {0};
+                    if (TRUE == bJoinDetected)
                     {
-                        pobject->clbk(pobj);
+                        memcpy(&lmPresenceObj,pobj,sizeof(LmPresenceDeviceInfo));
+                    }
+                    pthread_mutex_unlock(&PresenceDetectionMutex);
+                    CcspTraceDebug(("%s:%d, unlocked PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
+                    if (TRUE == bJoinDetected)
+                    {
+                        CcspTraceInfo(("%s:%d, Mac:%s, join detected from Arp\n",__FUNCTION__,__LINE__,pobj->mac));
+                        presenceDetected(&lmPresenceObj);
+                        bJoinDetected = FALSE;
                     }
                     break;                  
                 }
+                #if 0
+                else
+                {
+                /*read the incomplete entry from Arp table for matching ip
+                  ex: ? (10.x.x.xxx) at <incomplete>  on brlan0
+                  read the failed entry from the neigh table for matching ip
+                  ex: 10.x.x.xxx dev brlan0 FAILED
+                  if it is incomlete and failed then send a leave message if the IPv6 state is already leave */
+                    if (FALSE == pobj->currentActive)
+                    {
+                        pthread_mutex_unlock(&PresenceDetectionMutex);
+                        CcspTraceDebug(("%s:%d, unlocked PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
+                        bIsLockAcquired = FALSE;
+                        continue;
+                    }
+                    if (STATE_LEAVE_DETECTED == pobj->ipv4_state || STATE_PRESENCE_DETECTION_NONE == pobj->ipv4_state)
+                    {
+                        pthread_mutex_unlock(&PresenceDetectionMutex);
+                        CcspTraceDebug(("%s:%d, unlocked PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
+                        bIsLockAcquired = FALSE;
+                        continue;
+                    }
+                    int iMaxLen = 256;
+                    char cIPv4 [256] = {0};
+                    char cStatus [256] = {0};
+                    char cInterface [256] = {0};
+                    extract_info(line, cIPv4, cStatus, cInterface, iMaxLen);
+                    if ((0 == strcmp (cIPv4, pobj->ipv4) && 0 == strcmp(cStatus,"<incomplete>")) && (0 == strcmp(cIfaceName,cInterface)))
+                    {
+                        char cLine[256] = {0};
+                        snprintf (cLine, sizeof(cLine), "ip -4 neigh show | grep -i %s",cIfaceName);
+                        FILE *fpToNeighTable = popen(cLine, "r");
+                        if (NULL != fpToNeighTable)
+                        {
+                            pthread_mutex_unlock(&PresenceDetectionMutex);
+                            CcspTraceDebug(("%s:%d, unlocked PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
+                            bIsLockAcquired = FALSE;
+                            int iReadResult = readIpv4NeighShow(fpToNeighTable, cIfaceName, pobj->ipv4);
+                            if (NULL != fpToNeighTable)
+                            {
+                                pclose(fpToNeighTable);
+                            }
+                            CcspTraceDebug(("%s:%d, Acquiring PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
+                            pthread_mutex_lock(&PresenceDetectionMutex);
+                            CcspTraceDebug(("%s:%d, Acquired PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
+                            bIsLockAcquired = TRUE;
+                            if (iReadResult)
+                            {
+                                if (STATE_LEAVE_DETECTED != pobj->ipv4_state && STATE_PRESENCE_DETECTION_NONE != pobj->ipv4_state)
+                                {
+                                    pobj->ipv4_state = STATE_LEAVE_DETECTED;
+                                    CcspTraceInfo(("%s:%d, Mac:%s, ipv4 leave detected\n",__FUNCTION__,__LINE__,pobj->mac));
+                                    if (STATE_LEAVE_DETECTED == pobj->ipv6_state || STATE_PRESENCE_DETECTION_NONE == pobj->ipv6_state)
+                                    {
+                                        pobj->currentActive = FALSE;
+                                        CcspTraceInfo(("%s:%d, Mac:%s, leave detected\n",__FUNCTION__,__LINE__,pobj->mac));
+                                        LmPresenceDeviceInfo lmPresenceObj = {0};
+                                        memcpy(&lmPresenceObj,pobj,sizeof(LmPresenceDeviceInfo));
+                                        pthread_mutex_unlock(&PresenceDetectionMutex);
+                                        CcspTraceDebug(("%s:%d, unlocked PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
+                                        bIsLockAcquired = FALSE;
+                                        presenceDetected(&lmPresenceObj);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                #endif
+                pthread_mutex_unlock(&PresenceDetectionMutex);
+                CcspTraceDebug(("%s:%d, unlocked PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
             }
         }
     }
     return 0;
-
 }
 
 int CheckandupdatePresence(char *mac, int version, char *ipaddress,DeviceDetectionState state)
 {
     int i = 0;
+    BOOL bJoinDetected = FALSE;
     PLmDevicePresenceDetectionInfo pobject = NULL;
     if (!mac)
         return -1;
@@ -811,6 +1341,9 @@ int CheckandupdatePresence(char *mac, int version, char *ipaddress,DeviceDetecti
         {
             if (pobject->ppdevlist && pobject->ppdevlist[i])
             {
+                CcspTraceDebug(("%s:%d, Acquiring PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
+                pthread_mutex_lock(&PresenceDetectionMutex);
+                CcspTraceDebug(("%s:%d, Acquired PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
                 PLmPresenceDeviceInfo pobj = pobject->ppdevlist[i];
                 if (strcasecmp(pobj->mac, mac) == 0)
                 {
@@ -818,6 +1351,13 @@ int CheckandupdatePresence(char *mac, int version, char *ipaddress,DeviceDetecti
                     {
                         case IPV4:
                         {
+                            if ((STATE_PRESENCE_DETECTION_NONE == pobj->ipv4_state || STATE_LEAVE_DETECTED == pobj->ipv4_state) &&
+                                (STATE_PRESENCE_DETECTION_NONE != state && STATE_LEAVE_DETECTED != state) &&
+                                (STATE_PRESENCE_DETECTION_NONE == pobj->ipv6_state || STATE_LEAVE_DETECTED == pobj->ipv6_state))
+                            {
+                                CcspTraceInfo(("%s:%d, IPv4 Join detected for mac %s\n",__FUNCTION__,__LINE__,mac));
+                                bJoinDetected = TRUE;
+                            }
                             pobj->ipv4Active = TRUE;
                             pobj->currentActive = TRUE;
                             pobj->ipv4_retry_count = 0;
@@ -832,29 +1372,66 @@ int CheckandupdatePresence(char *mac, int version, char *ipaddress,DeviceDetecti
                         break;
                         case IPV6:
                         {
-                            pobj->ipv6Active = TRUE;
-                            pobj->currentActive = TRUE;
-                            pobj->ipv6_retry_count = 0;
-                            pobj->ipv6_state = state;
-                            if (ipaddress)
+                            if ((STATE_PRESENCE_DETECTION_NONE == pobj->ipv6_state || STATE_LEAVE_DETECTED == pobj->ipv6_state) &&
+                                (STATE_PRESENCE_DETECTION_NONE != state && STATE_LEAVE_DETECTED != state) &&
+                                (STATE_PRESENCE_DETECTION_NONE == pobj->ipv4_state || STATE_LEAVE_DETECTED == pobj->ipv4_state))
                             {
-                                 /*CID: 135267 Buffer not null terminated*/
-                                strncpy(pobj->ipv6,ipaddress,sizeof(pobj->ipv6)-1);
-                                pobj->ipv6[sizeof(pobj->ipv6)-1] = '\0';
+                                CcspTraceInfo(("%s:%d, IPv6 Join detected for mac %s\n",__FUNCTION__,__LINE__,mac));
+                                bJoinDetected = TRUE;
+                            }
+                            if (STATE_LEAVE_DETECTED == state || STATE_PRESENCE_DETECTION_NONE == state)
+                            {
+                                CcspTraceInfo(("%s:%d, IPv6 Leave detected for mac %s\n",__FUNCTION__,__LINE__,mac));
+                                pobj->ipv6_retry_count = 0;
+                                pobj->ipv6_state = state;
+                                if (STATE_LEAVE_DETECTED == pobj->ipv4_state || STATE_PRESENCE_DETECTION_NONE == pobj->ipv4_state)
+                                {
+                                    pobj->currentActive = FALSE;
+                                    CcspTraceInfo(("%s:%d, Mac:%s, leave detected\n",__FUNCTION__,__LINE__,pobj->mac));
+                                    LmPresenceDeviceInfo lmPresenceObj = {0};
+                                    memcpy(&lmPresenceObj,pobj,sizeof(LmPresenceDeviceInfo));
+                                    pthread_mutex_unlock(&PresenceDetectionMutex);
+                                    CcspTraceDebug(("%s:%d, unlocked PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
+                                    presenceDetected(&lmPresenceObj);
+                                    return 0;
+                                }
+                            }
+                            else
+                            {
+                                pobj->ipv6Active = TRUE;
+                                pobj->currentActive = TRUE;
+                                pobj->ipv6_retry_count = 0;
+                                pobj->ipv6_state = state;
+                                if (ipaddress)
+                                {
+                                    strncpy(pobj->ipv6,ipaddress,sizeof(pobj->ipv6)-1);
+                                    pobj->ipv6[sizeof(pobj->ipv6)-1] = '\0';
+                                }
                             }
                         }
                         break;
                         default:
-                        break;
-                    }   
-                    // trigger join callback            
-                    if (pobject->clbk)
+                            break;
+                    }
+                    LmPresenceDeviceInfo lmPresenceObj = {0};
+                    if (TRUE == bJoinDetected)
                     {
-                        pobject->clbk(pobj);
+                        memcpy(&lmPresenceObj,pobj,sizeof(LmPresenceDeviceInfo));
+                    }
+                    pthread_mutex_unlock(&PresenceDetectionMutex);
+                    CcspTraceDebug(("%s:%d, unlocked PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
+                    // trigger join callback            
+                    if (TRUE == bJoinDetected)
+                    {
+                        CcspTraceInfo(("%s:%d, Mac:%s, join detected\n",__FUNCTION__,__LINE__,pobj->mac));
+                        presenceDetected(&lmPresenceObj);
                     }
                     break;                  
-               }
+                }
+                pthread_mutex_unlock(&PresenceDetectionMutex);
+                CcspTraceDebug(("%s:%d, unlocked PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
             }
+            bJoinDetected = FALSE;
         }
     }
     return 0;
@@ -875,6 +1452,10 @@ void *ReceiveIpv4ClientStatus(void *args)
 
     mq = mq_open(DNSMASQ_PRESENCE_QUEUE_NAME, O_RDONLY | O_NONBLOCK);
 
+    if (mq != (mqd_t)-1)
+    {
+        CcspTraceInfo(("%s:%d, Created the DNSMASQ_PRESENCE_QUEUE_NAME \n",__FUNCTION__,__LINE__));
+    }
     do
     {
         ssize_t bytes_read;
@@ -883,6 +1464,10 @@ void *ReceiveIpv4ClientStatus(void *args)
         if (mq < 0)
         {
             mq = mq_open(DNSMASQ_PRESENCE_QUEUE_NAME, O_RDONLY | O_NONBLOCK);
+            if (mq  != (mqd_t)-1)
+            {
+                CcspTraceInfo(("%s:%d, Created the DNSMASQ_PRESENCE_QUEUE_NAME \n",__FUNCTION__,__LINE__));
+            }
         }
         else
         {
@@ -898,9 +1483,8 @@ void *ReceiveIpv4ClientStatus(void *args)
 
                 if(EventMsg.MsgType == MSG_TYPE_DNS_PRESENCE)
                 {
-                    pthread_mutex_lock(&PresenceDetectionMutex);
+                    CcspTraceInfo(("%s:%d, Mac:%s, ipv4 join detected from Dnsmasq\n",__FUNCTION__,__LINE__,EventMsg.mac));
                     CheckandupdatePresence(EventMsg.mac,IPV4,NULL,STATE_JOIN_DETECTED_DNSMASQ);	 // Ip is not sent from dnsmasq
-                    pthread_mutex_unlock(&PresenceDetectionMutex);
 
                 }
             }
@@ -919,6 +1503,114 @@ void *ReceiveIpv4ClientStatus(void *args)
 	    printf("mq close failed");
     }
     return args;
+}
+
+
+void *processPresenceNotification(void *pArgs)
+{
+    UNREFERENCED_PARAMETER(pArgs);
+    mqd_t messageQueue = -1;
+    struct mq_attr msgQueuAttr;
+    PLmObjectHost pHost;
+    char cBuffer[PRESENCE_MAX_SIZE + 1];
+    PLmDevicePresenceDetectionInfo pobject = NULL;
+
+    pobject = GetPresenceDetectionObject();
+    pthread_detach(pthread_self());
+
+    if (pobject)
+    ++pobject->task_count;
+
+    // Unlink the existing message queue
+    mq_unlink(PROCESS_PRESENCE_NOTIFY_QUEUE);
+
+    /* initialize the queue attributes */
+    msgQueuAttr.mq_flags = 0;
+    msgQueuAttr.mq_maxmsg = 100;
+    msgQueuAttr.mq_msgsize = PRESENCE_MAX_SIZE;
+    msgQueuAttr.mq_curmsgs = 0;
+
+    messageQueue = mq_open(PROCESS_PRESENCE_NOTIFY_QUEUE, O_CREAT | O_RDONLY, 0644, &msgQueuAttr);
+
+    if (messageQueue == (mqd_t)-1)
+    {
+        CcspTraceError(("%s:%d: Failed to create the process presence nofify queue\n", __FUNCTION__, __LINE__));
+        CcspTraceError(("%s:%d: errno:%d, errorMsg:%s\n", __FUNCTION__, __LINE__, errno, strerror(errno)));
+        perror("messageQueue == (mqd_t)-1");
+        return NULL;
+    }
+
+    CcspTraceInfo(("%s:%d, Created the PROCESS_PRESENCE_NOTIFY_QUEUE \n",__FUNCTION__,__LINE__));
+    do
+    {
+        ssize_t bytesRead;
+        PresenceQData sEventMsg;
+
+        /* receive the message */
+        bytesRead = mq_receive(messageQueue, cBuffer, PRESENCE_MAX_SIZE, NULL);
+
+        if (bytesRead < 0)
+        {
+            CcspTraceError(("%s:%d: failed to read from mq ", __FUNCTION__, __LINE__));
+            perror("bytes_read < 0");
+            break;
+        }
+
+        cBuffer[bytesRead] = '\0';
+
+        memcpy(&sEventMsg,cBuffer,sizeof(sEventMsg));
+        /* CID 339816 String not null terminated */
+        sEventMsg.Msg[PRESENCE_MAX_SIZE_EVT-1] = '\0';
+
+        if (MSG_TYPE_PRESENCE_NOTIFICATION == sEventMsg.MsgType)
+        {
+            LmPresenceNotifyInfo info;
+            memset(&info, 0, sizeof(LmPresenceNotifyInfo));
+            CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
+            pthread_mutex_lock(&LmHostObjectMutex);
+            CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
+            memcpy(&info,sEventMsg.Msg,sizeof(LmPresenceNotifyInfo));
+            info.physaddress[sizeof(info.physaddress) - 1] = '\0';
+            pHost = Hosts_FindHostByPhysAddress(info.physaddress);
+            if (pHost)
+            {
+                Hosts_PresenceHandling(pHost,info.status);
+            }
+            pthread_mutex_unlock(&LmHostObjectMutex);
+            CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
+        }
+        else if (MSG_TYPE_PRESENCE_ADD == sEventMsg.MsgType)
+        {
+            Hosts_CheckAndUpdatePresenceDeviceMac (sEventMsg.Msg,TRUE);
+        }
+        else if (MSG_TYPE_PRESENCE_REMOVE == sEventMsg.MsgType)
+        {
+            Hosts_CheckAndUpdatePresenceDeviceMac (sEventMsg.Msg,FALSE);
+        }
+        else if (MSG_TYPE_PRESENCE_STOP == sEventMsg.MsgType)
+        {
+            CcspTraceInfo(("%s:%d, Received stop message\n", __FUNCTION__, __LINE__));
+            break;
+        }
+    }while(pobject && (STATE_DETECTION_TASK_STOP != pobject->taskState));
+
+    if (pobject && (pobject->task_count > 0))
+        --pobject->task_count;
+
+    if (messageQueue != (mqd_t)-1)
+    {
+        int ret = mq_close(messageQueue);
+        if (ret == 0)
+        {
+            mq_unlink(PROCESS_PRESENCE_NOTIFY_QUEUE);
+        }
+        else
+        {
+            CcspTraceError(("%s:%d: Failed to close the process presence nofify queue", __FUNCTION__, __LINE__));
+            perror("mq close failed");
+        }
+    }
+    return pArgs;
 }
 
 void RecvHCPv4ClientConnects()
@@ -991,7 +1683,7 @@ void RecvHCPv4ClientConnects()
 	/* CID: 135473 String not null terminated*/ 
 	/* CID: 164055 Out-of-bounds write */
 	buffer[valread - 1] = '\0';
-        printf("\n %s\n",buffer ); 
+        printf("\n %s\n",buffer );
         printf("\n Hello message sent\n");
         if(strlen(buffer) != 0)
         {
@@ -1000,11 +1692,9 @@ void RecvHCPv4ClientConnects()
             char* ip = strtok_r(NULL, " ", &st);
             if(token != NULL)
             {
-                pthread_mutex_lock(&PresenceDetectionMutex);
-                CheckandupdatePresence(token,IPV4, ip,STATE_JOIN_DETECTED_DNSMASQ);	
-                pthread_mutex_unlock(&PresenceDetectionMutex);
-            } 
-        } 
+                CheckandupdatePresence(token,IPV4, ip,STATE_JOIN_DETECTED_DNSMASQ);
+            }
+        }
     }
     close(new_socket);
     close(sd);
@@ -1055,7 +1745,8 @@ allocate_ustrmem (int len)
     exit (EXIT_FAILURE);
   }
 }
-
+#if 0
+   /*Reading of NA from netlink sockets is commented currently. In feature it may be required to enable it.*/
 int open_netlink(void)
 {
     int sock;
@@ -1117,8 +1808,8 @@ void read_event(int sock)
     if(!buffer1) {
        free(buffer);
        return;
-    }    
- 
+    }
+
     iov.iov_base = (void *) buffer;
     iov.iov_len = size;
     msg.msg_name = (void *) &(nladdr);
@@ -1156,10 +1847,13 @@ void read_event(int sock)
         {
             token = strtok_r(NULL, ",", &st);  // Mac
             ip = strtok_r(NULL, ",", &st); // ipv6 address
+            CcspTraceDebug(("%s:%d, Acquiring PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
             pthread_mutex_lock(&PresenceDetectionMutex);
-            CheckandupdatePresence(token,IPV6,ip,STATE_JOIN_DETECTED_ND);	
-	    pthread_mutex_unlock(&PresenceDetectionMutex);
-	} 
+            CcspTraceDebug(("%s:%d, Acquired PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
+            CheckandupdatePresence(token,IPV6,ip,STATE_JOIN_DETECTED_ND);
+            pthread_mutex_unlock(&PresenceDetectionMutex);
+            CcspTraceDebug(("%s:%d, unlocked PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
+        }
     }
     free(buffer);
     free(buffer1);
@@ -1189,10 +1883,231 @@ void *RecvIPv6clientNotifications(void *args)
     close(nls);
     return args;
 }
-
-int Send_ipv6_neighbourdiscovery(PLmDevicePresenceDetectionInfo pobject,BOOL bactiveclient)
+BOOL findMacAddrByLinkLocal (char * pLinkLocal, char * pMac)
 {
-    int i = 0,ret = 0;
+    if (NULL == pLinkLocal || NULL == pMac)
+    {
+        return FALSE;
+    }
+    PLmDevicePresenceDetectionInfo pobject = NULL;
+    pobject = GetPresenceDetectionObject();
+    if (pobject)
+    {
+        for (int iVar = 0; iVar < pobject->numOfDevice; iVar++)
+        {
+            if (pobject->ppdevlist && pobject->ppdevlist[iVar])
+            {
+                PLmPresenceDeviceInfo pobj = pobject->ppdevlist[iVar];
+                if (0 == strcmp(pobj->ipv6, pLinkLocal))
+                {
+                    strncpy(pMac, pobj->mac, MAC_SIZE);
+                    return TRUE;
+                }
+            }
+        }
+    }
+    return FALSE;
+}
+#endif
+
+BOOL  isHexChar(char c)
+{
+    return (isdigit(c) || (tolower(c) >= 'a' && tolower(c) <= 'f'));
+}
+BOOL isIpv6LinkLocal (const char *pIpv6)
+{
+    if (NULL == pIpv6)
+    {
+        return FALSE;
+    }
+
+    if (strncmp(pIpv6, "fe80:", 5) != 0)
+    {
+        return FALSE;
+    }
+
+    const char *pChar = pIpv6 + 5;
+    int iColonCount = 0;
+
+    while (*pChar && *pChar != '\0')
+    {
+        if (*pChar == ':')
+        {
+            iColonCount++;
+        }
+        else if (!isHexChar(*pChar))
+        {
+            return FALSE;
+        }
+        pChar++;
+    }
+    if (iColonCount > 7)
+    {
+        return FALSE;
+    }
+    return TRUE;
+}
+
+void parseNeighborMessage (struct nlmsghdr *nlh, int iIfaceIndex)
+{
+    if (NULL == nlh)
+    {
+        CcspTraceError (("%s:%d, Invalid input\n",__FUNCTION__,__LINE__));
+        return;
+    }
+
+    struct ndmsg *pNeighDetectionMsg = (struct ndmsg *) NLMSG_DATA(nlh);
+
+    if (pNeighDetectionMsg->ndm_family != AF_INET6)
+    {
+        return;
+    }
+
+    if (0 == pNeighDetectionMsg->ndm_ifindex)
+    {
+        return;
+    }
+    else if (iIfaceIndex != pNeighDetectionMsg->ndm_ifindex)
+    {
+        return;
+    }
+
+    struct rtattr *pRtAttr = (struct rtattr *)((char *) pNeighDetectionMsg + NLMSG_ALIGN(sizeof(struct ndmsg)));
+    int iRtAttrLen = NLMSG_PAYLOAD(nlh, sizeof(struct ndmsg));
+    char cIp [INET6_ADDRSTRLEN] = {0};
+    char cMac [MAC_SIZE] = {0};
+
+    while (RTA_OK(pRtAttr, iRtAttrLen))
+    {
+       switch (pRtAttr->rta_type)
+       {
+            case NDA_DST:
+            {
+                inet_ntop(AF_INET6, RTA_DATA(pRtAttr), cIp, sizeof(cIp));
+                break;
+            }
+            case NDA_LLADDR:
+            {
+                if (RTA_PAYLOAD(pRtAttr) == 6)
+                {
+                    unsigned char *pMac = RTA_DATA(pRtAttr);
+                    snprintf(cMac, sizeof(cMac), "%02x:%02x:%02x:%02x:%02x:%02x", pMac[0], pMac[1], pMac[2], pMac[3], pMac[4], pMac[5]);
+                }
+                break;
+            }
+            default:
+                break;
+        }
+        pRtAttr = RTA_NEXT(pRtAttr, iRtAttrLen);
+    }
+
+    if ( cIp[0] != '\0' && isIpv6LinkLocal(cIp))
+    {
+        if ((cMac[0] != '\0') && (pNeighDetectionMsg->ndm_state == NUD_REACHABLE || pNeighDetectionMsg->ndm_state == NUD_STALE || pNeighDetectionMsg->ndm_state == NUD_PERMANENT))
+        {
+            CcspTraceDebug(("%s:%d, ipv6 join detected for mac %s\n",__FUNCTION__,__LINE__,cMac));
+            CcspTraceDebug(("%s:%d, ipv6:%s\n",__FUNCTION__,__LINE__,cIp));
+            CheckandupdatePresence(cMac,IPV6,cIp,STATE_JOIN_DETECTED_ND);
+        }
+#if 0
+        else if (pNeighDetectionMsg->ndm_state == NUD_FAILED)
+        {
+            if (cMac[0] == '\0' && findMacAddrByLinkLocal(cIp, cMac))
+            {
+                CcspTraceInfo(("%s:%d, ipv6 leave detected for mac %s\n",__FUNCTION__,__LINE__,cMac));
+                CheckandupdatePresence(cMac,IPV6,cIp,STATE_LEAVE_DETECTED);
+            }
+        }
+#endif
+    }
+    return;
+}
+
+void *RecvIPv6clientNotifications(void *args)
+{
+    UNREFERENCED_PARAMETER(args);
+    PLmDevicePresenceDetectionInfo pobject = NULL;
+    pobject = GetPresenceDetectionObject();
+    pthread_detach(pthread_self());
+    char cIfaceName [32]  = {0};
+    char cBuffer [BUFF_SIZE] = {0};
+    int iIfaceIndex;
+
+    if (pobject)
+    ++pobject->task_count;
+
+    syscfg_get(NULL, "lan_ifname", cIfaceName, sizeof(cIfaceName));
+    if (strlen(cIfaceName) == 0)
+    {
+        snprintf(cIfaceName,sizeof(cIfaceName),"brlan0");
+    }
+
+    int iSocketFd = socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE);
+    if (iSocketFd < 0)
+    {
+        CcspTraceError(("%s:%d, Failed to open socket descriptor\n",__FUNCTION__,__LINE__));
+        return NULL;
+    }
+
+    struct sockaddr_nl netLinkSockAddr;
+    memset(&netLinkSockAddr, 0, sizeof(struct sockaddr_nl));
+    netLinkSockAddr.nl_family = AF_NETLINK;
+    netLinkSockAddr.nl_pid = getpid();
+    netLinkSockAddr.nl_groups = RTMGRP_NEIGH;
+
+    if (bind(iSocketFd, (struct sockaddr *)&netLinkSockAddr, sizeof(struct sockaddr_nl)) < 0)
+    {
+        CcspTraceError(("%s:%d, Failed to bind the socket\n",__FUNCTION__,__LINE__));
+        close(iSocketFd);
+        return NULL;
+    }
+
+    iIfaceIndex = if_nametoindex(cIfaceName);
+    if (0 == iIfaceIndex)
+    {
+        CcspTraceError(("%s:%d, Failed to get the interface index\n",__FUNCTION__,__LINE__));
+        close(iSocketFd);
+        return NULL;
+    }
+    while (pobject && (pobject->taskState != STATE_DETECTION_TASK_STOP))
+    {
+        int iLen = recv(iSocketFd, cBuffer, sizeof(cBuffer), 0);
+        if (iLen < 0)
+        {
+            CcspTraceError(("%s:%d, Failed to read from socket\n",__FUNCTION__,__LINE__));
+            continue;
+        }
+        cBuffer[iLen] = '\0';
+        struct nlmsghdr *pNlMsgHdr = (struct nlmsghdr *)cBuffer;
+        while (NLMSG_OK(pNlMsgHdr, iLen))
+        {
+            if (pNlMsgHdr->nlmsg_type == NLMSG_DONE)
+            {
+                break;
+            }
+            else if (pNlMsgHdr->nlmsg_type == NLMSG_ERROR)
+            {
+                CcspTraceError(("%s:%d, Error in netlink message\n",__FUNCTION__,__LINE__));
+                break;
+            }
+            if (pNlMsgHdr->nlmsg_type == RTM_NEWNEIGH || pNlMsgHdr->nlmsg_type == RTM_DELNEIGH)
+            {
+                parseNeighborMessage(pNlMsgHdr, iIfaceIndex);
+            }
+            pNlMsgHdr = NLMSG_NEXT(pNlMsgHdr, iLen);
+        }
+        memset(cBuffer, 0, sizeof(cBuffer));
+    }
+    close(iSocketFd);
+    if (pobject && (pobject->task_count > 0))
+    --pobject->task_count;
+
+    return NULL;
+}
+
+int Send_ipv6_neighbourdiscovery(PLmDevicePresenceDetectionInfo pobject,BOOL bactiveclient, BOOL bSendProbe)
+{
+    int i = 0;
     char buf[64];
     if (pobject)
     {
@@ -1206,41 +2121,61 @@ int Send_ipv6_neighbourdiscovery(PLmDevicePresenceDetectionInfo pobject,BOOL bac
                 ++pobj->ipv6_retry_count;
                 if (pobj->ipv6_retry_count > pobject->ipv6_num_retries)
                 {
-                    pobj->ipv6_state = STATE_LEAVE_DETECTED;
-                    pobj->ipv6_retry_count = 0;
-                    /* Dual mode case, To identify accurate presence leave 
+                    /* Dual mode case, To identify accurate presence leave
                      * reset IPV4 status and remove IPV4 entry from ARP.
                      * If device is in connected state for ipv4 case, ARP will updated again.
                      * otherwise considered this device is in-active.
                      */
-                    if (pobj->ipv4Active && (pobj->ipv4_state != STATE_LEAVE_DETECTED))
-                    {              
+                    if (pobj->ipv4Active && (pobj->ipv4_state != STATE_LEAVE_DETECTED && pobj->ipv4_state != STATE_PRESENCE_DETECTION_NONE))
+                    {
+                        pobj->ipv6_state = STATE_LEAVE_DETECTED;
+                        pobj->ipv6_retry_count = 0;
+
+#if 0
                         char buf[64];
                         pobj->ipv4_retry_count = 0;
                         syscfg_get(NULL, "lan_ifname", buf, sizeof(buf));
+                        CcspTraceInfo (("%s:%d, Mac:%s, ipv6 leave detected, deleting arp entry\n",__FUNCTION__,__LINE__,pobj->mac));
                         ret = v_secure_system("ip neigh del %s dev %s",pobj->ipv4,buf);
                         if(ret !=0)
                         {
                             CcspTraceDebug(("Failed in executing the command via v_secure_system ret: %d \n",ret));
                         }
+#endif
                         continue;
                     }
-                    pobj->currentActive = FALSE;
-                    // trigger leave callback
-                    if (pobject->clbk)
+                    if ((TRUE == pobj->currentActive) && (STATE_LEAVE_DETECTED != pobj->ipv6_state && STATE_PRESENCE_DETECTION_NONE != pobj->ipv6_state))
                     {
-                        pobject->clbk(pobj);
+                        pobj->ipv6_state = STATE_LEAVE_DETECTED;
+                        pobj->ipv6_retry_count = 0;
+                        pobj->currentActive = FALSE;
+                        // trigger leave callback
+                        CcspTraceInfo(("%s:%d, Mac:%s, ipv6 leave detected\n",__FUNCTION__,__LINE__,pobj->mac));
+                        presenceDetected(pobj);
+                        continue;
                     }
-                    continue;
                 }
                 syscfg_get( NULL, "lan_ifname", buf, sizeof(buf));
                 CcspTraceDebug(("cmd = ndisc6 %s %s -r 1 -q", pobj->ipv6,buf));
-                ret = v_secure_system("ndisc6 %s %s -r 1 -q", pobj->ipv6,buf);
-                if(ret !=0)
+                char cLine[256] = {0};
+                snprintf (cLine, sizeof(cLine), "ndisc6 %s %s -r 1 -q", pobj->ipv6,buf);
+                FILE *fpPipe = popen(cLine, "r");
+                if(NULL == fpPipe)
                 {
-                     CcspTraceDebug(("Failed in executing the command via v_secure_system ret: %d \n",ret));
+                    CcspTraceError(("%s:%d, Failed to execute the command\n",__FUNCTION__,__LINE__));
                 }
-
+                else
+                {
+                    pclose(fpPipe);
+                }
+                if (TRUE == bSendProbe)
+                {
+                    if ( 0 == strlen(buf))
+                    {
+                        snprintf(buf,sizeof(buf),"%s","brlan0");
+                    }
+                    sendProbeRequest (IPV6, pobj->ipv6, buf);
+                }
             }
         }
     }
@@ -1254,6 +2189,7 @@ void *SendNS_Thread(void *args)
     PLmDevicePresenceDetectionInfo pobject = NULL;
     unsigned int ActiveClientsecs = 0;
     unsigned int InActiveClientsecs = 0;
+    unsigned int uiNumberOfSecs = 0;
     pobject = GetPresenceDetectionObject();
     /*CID: 71755 Dereference after null check*/
     /*CID: 57809 Dereference before null check*/
@@ -1261,42 +2197,55 @@ void *SendNS_Thread(void *args)
         return NULL;
     ++pobject->task_count;
     pthread_detach(pthread_self());
-	while(pobject->taskState != STATE_DETECTION_TASK_STOP)
-	{
-		if (pobject)
+    BOOL bSendProbe = FALSE;
+    while(pobject->taskState != STATE_DETECTION_TASK_STOP)
+    {
+        if (pobject)
         {
+            CcspTraceDebug(("%s:%d, Acquiring PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
             pthread_mutex_lock(&PresenceDetectionMutex);
+            CcspTraceDebug(("%s:%d, Acquired PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
+            if (pobject->ipv6_leave_detection_interval == uiNumberOfSecs)
+            {
+                bSendProbe = TRUE;
+            }
+            if ((pobject->ipv6_num_retries * pobject->ipv6_leave_detection_interval) == uiNumberOfSecs)
+            {
+                uiNumberOfSecs = 0;
+            }
             if (pobject->ipv6_leave_detection_interval)
             {
                 if (ActiveClientsecs && (0 == (ActiveClientsecs % pobject->ipv6_leave_detection_interval)))
                 {
-                    Send_ipv6_neighbourdiscovery(pobject, TRUE);
+                    Send_ipv6_neighbourdiscovery(pobject, TRUE,bSendProbe);
                     ActiveClientsecs = 0;
+                    bSendProbe = FALSE;
                 }
-            } 
+            }
             else
             {
                 ActiveClientsecs = 0;
-            }  
-        
+            }
             if (pobject->bkgnd_join_detection_interval)
             {
                 if (InActiveClientsecs && (0 == (InActiveClientsecs % pobject->bkgnd_join_detection_interval)))
                 {
-                    Send_ipv6_neighbourdiscovery(pobject, FALSE);
+                    Send_ipv6_neighbourdiscovery(pobject, FALSE, FALSE);
                     InActiveClientsecs = 0;
                 }
             }
             else
             {
                 InActiveClientsecs = 0;
-            }            
+            }
             pthread_mutex_unlock(&PresenceDetectionMutex);
+            CcspTraceDebug(("%s:%d, unlocked PresenceDetectionMutex\n",__FUNCTION__,__LINE__));
         }
-        
-        sleep(1);        
+
+        sleep(1);
         ++ActiveClientsecs;
-        ++InActiveClientsecs;        
+        ++InActiveClientsecs;
+        ++uiNumberOfSecs;
     }
     if (pobject && (pobject->task_count > 0))
     --pobject->task_count;
@@ -1307,24 +2256,46 @@ void PresenceDetection_Stop()
 {
     PLmDevicePresenceDetectionInfo pobject = NULL;
     pobject = GetPresenceDetectionObject();
-    printf("\n %s enter \n",__FUNCTION__);
+    CcspTraceError(("\n %s enter \n",__FUNCTION__));
     if (pobject)
     {
-        printf("\n before stop thread count %d \n",pobject->task_count);
+        CcspTraceError(("\n before stop thread count %d \n",pobject->task_count));
         pobject->taskState = STATE_DETECTION_TASK_STOP;
+
+        mqd_t msgQ = mq_open(PROCESS_PRESENCE_NOTIFY_QUEUE, O_WRONLY | O_NONBLOCK);
+        if (msgQ != (mqd_t)-1)
+        {
+            PresenceQData sStopMsg;
+            sStopMsg.MsgType = MSG_TYPE_PRESENCE_STOP;
+            snprintf(sStopMsg.Msg, sizeof(sStopMsg.Msg), "Stop the thread");
+            int iRet = mq_send(msgQ, (char *)&sStopMsg, sizeof(sStopMsg), 0);
+            if (-1 == iRet)
+            {
+                CcspTraceError(("%s: mq_send failed\n", __FUNCTION__));
+                CcspTraceError(("%s:%d: errorno:%d, errorMsg:%s\n",__FUNCTION__,__LINE__,errno, strerror(errno)));
+                perror("mq_send");
+            }
+            mq_close(msgQ);
+        }
+        else
+        {
+            CcspTraceError(("%s:%d, Failed to open PROCESS_PRESENCE_NOTIFY_QUEUE\n",__FUNCTION__,__LINE__));
+        }
+
         while (0 != pobject->task_count)
         {
             sleep(1);
         }
-        printf("\n after stop thread count %d \n",pobject->task_count);
+        CcspTraceError(("\n after stop thread count %d \n",pobject->task_count));
     }
-    printf("\n %s exit \n",__FUNCTION__);
+    CcspTraceError(("\n %s exit \n",__FUNCTION__));
 }
 
 void PresenceDetection_Start()
 {
     int res = 0;
     pthread_t RecvHCPv4ClientConnects_ThreadID;
+    pthread_t processPresenceNotificationThreadId;
     PLmDevicePresenceDetectionInfo pobject = NULL;
     pobject = GetPresenceDetectionObject();
     if (pobject)
@@ -1333,6 +2304,13 @@ void PresenceDetection_Start()
     }
 
     printf("\n %s enter \n",__FUNCTION__);
+    res = pthread_create(&processPresenceNotificationThreadId, NULL, processPresenceNotification, "processPresenceNotification");
+    if(res != 0)
+    {
+        CcspTraceError(("Create processPresenceNotification error %d\n", res));
+    }
+    // Add sleep of 0.5 seconds
+    usleep(500000);
     res = pthread_create(&RecvHCPv4ClientConnects_ThreadID, NULL, ReceiveIpv4ClientStatus, "ReceiveIpv4Client");
     if(res != 0) {
         printf("Create RecvHCPv4ClientConnects error %d\n", res);
@@ -1354,12 +2332,12 @@ void PresenceDetection_Start()
     if(res != 0) {
         printf("Create RecvIPv6clientNotifications error %d\n", res);
     }
+
     pthread_t SendNS_ThreadID;
     res = pthread_create(&SendNS_ThreadID, NULL, SendNS_Thread, "SendNS_Thread");
     if(res != 0) {
         printf("Create SendNS_Thread error %d\n", res);
     }
-
     if (pobject)
     {
         pobject->taskState = STATE_DETECTION_TASK_STARTED;
@@ -1367,3 +2345,151 @@ void PresenceDetection_Start()
     printf("\n %s exit \n",__FUNCTION__);
 }
 
+BOOL Presencedetection_DmlNotifyMac(char *mac,BOOL isNeedToAdd)
+{
+    PresenceQData EventMsg;
+    mqd_t mq;
+    struct mq_attr attr;
+    char buffer[PRESENCE_MAX_SIZE];
+    errno_t rc = -1;
+    mq = mq_open(PROCESS_PRESENCE_NOTIFY_QUEUE, O_WRONLY | O_NONBLOCK);
+    if ((mqd_t)-1 == mq) {
+        CcspTraceError(("%s:%d: ", __FUNCTION__, __LINE__));
+        perror("mq_open");
+        return FALSE;
+    }
+
+    memset(buffer, 0, PRESENCE_MAX_SIZE);
+
+    if (isNeedToAdd)
+    {
+        EventMsg.MsgType = MSG_TYPE_PRESENCE_ADD;
+    }
+    else
+    {
+        EventMsg.MsgType = MSG_TYPE_PRESENCE_REMOVE;
+    }
+    if (mac)
+    {
+        PLmObjectHost pHost = NULL;
+        CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
+        pthread_mutex_lock(&LmHostObjectMutex);
+        CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
+        if(!lmHosts.enablePresence)
+        {
+            pthread_mutex_unlock(&LmHostObjectMutex);
+            CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
+            return FALSE;
+        }
+        pHost = Hosts_FindHostByPhysAddress(mac);
+        if (!pHost)
+        {
+            pthread_mutex_unlock(&LmHostObjectMutex);
+            CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
+            return FALSE;
+        }
+        pthread_mutex_unlock(&LmHostObjectMutex);
+        CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
+
+        rc = strcpy_s(EventMsg.Msg, sizeof(EventMsg.Msg),mac);
+        ERR_CHK(rc);
+    }
+    else
+    {
+        return FALSE;
+    }
+    // Get the attributes of the message queue
+    if (mq_getattr(mq, &attr) == -1)
+    {
+        CcspTraceError(("%s:%d: ", __FUNCTION__, __LINE__));
+        perror("mq_getattr");
+    }
+
+        // Ensure the message size does not exceed the maximum allowed size
+    if (sizeof(EventMsg) >(unsigned long) attr.mq_msgsize)
+    {
+        CcspTraceError(("%s:%d: Message size exceeds the maximum allowed size\n", __FUNCTION__, __LINE__));
+    }
+
+    memcpy(buffer,&EventMsg,sizeof(EventMsg));
+
+    int iRet = mq_send(mq, buffer, PRESENCE_MAX_SIZE, 0);
+
+    if (-1 == iRet)
+    {
+        CcspTraceError(("%s: mq_send failed\n", __FUNCTION__));
+        CcspTraceError(("%s:%d: errorno:%d, errorMsg:%s\n",__FUNCTION__,__LINE__,errno, strerror(errno)));
+        perror("mq_send");
+        mq_close(mq);
+        return FALSE;
+    }
+    if (-1 == mq_close(mq))
+    {
+        CcspTraceError(("%s:%d: ", __FUNCTION__, __LINE__));
+        perror("mq_close");
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+void Hosts_PresenceNotify(PLmPresenceNotifyInfo pinfo)
+{
+    PresenceQData EventMsg;
+    mqd_t mq;
+    char cBuffer[PRESENCE_MAX_SIZE];
+    if (!pinfo)
+        return;
+    mq = mq_open(PROCESS_PRESENCE_NOTIFY_QUEUE, O_WRONLY | O_NONBLOCK);
+    CHECK((mqd_t)-1 != mq);
+
+    memset(cBuffer, 0, PRESENCE_MAX_SIZE);
+    EventMsg.MsgType = MSG_TYPE_PRESENCE_NOTIFICATION;
+
+    memcpy(EventMsg.Msg,pinfo,sizeof(LmPresenceNotifyInfo));
+    memcpy(cBuffer,&EventMsg,sizeof(EventMsg));
+    int iRet = mq_send(mq, cBuffer, PRESENCE_MAX_SIZE, 0);
+    if (-1 == iRet)
+    {
+        CcspTraceError(("%s: mq_send failed\n", __FUNCTION__));
+        CcspTraceError(("%s:%d: errorno:%d, errorMsg:%s\n",__FUNCTION__,__LINE__,errno, strerror(errno)));
+        perror("mq_send");
+        mq_close(mq);
+    }
+}
+
+static void presenceDetected(void *arg)
+{
+    if (arg)
+    {
+        LmPresenceNotifyInfo info;
+        memset(&info, 0, sizeof(LmPresenceNotifyInfo));
+        PLmPresenceDeviceInfo pobj = arg;
+        BOOL bNotify = FALSE;
+        strncpy (info.physaddress, pobj->mac,MAC_SIZE-1);
+        info.physaddress[MAC_SIZE-1] = '\0';
+        if (pobj->currentActive)
+        {
+            info.status = HOST_PRESENCE_JOIN;
+            bNotify = TRUE;
+        }
+        else
+        {
+            if (pobj->ipv4Active && (STATE_LEAVE_DETECTED == pobj->ipv4_state))
+            {
+                info.status = HOST_PRESENCE_LEAVE;
+                bNotify = TRUE;
+            }
+            if (pobj->ipv6Active && (STATE_LEAVE_DETECTED == pobj->ipv6_state))
+            {
+                info.status = HOST_PRESENCE_LEAVE;
+                bNotify = TRUE;
+            }
+
+        }
+        if (bNotify)
+        {
+            Hosts_PresenceNotify(&info);
+        }
+    }
+}

@@ -1595,7 +1595,9 @@ void lm_wrapper_get_dhcpv4_client()
             continue;
         }
 
-        pthread_mutex_lock(&LmHostObjectMutex);
+        CcspTraceDebug(("%s:%d, Acquiring presence locks \n",__FUNCTION__,__LINE__));
+        acquirePresencelocks ();
+        CcspTraceDebug(("%s:%d, Acquired presence locks \n",__FUNCTION__,__LINE__));
         pHost = Hosts_FindHostByPhysAddress((char *)dhcpHost.phyAddr);
 
         if ( !pHost )
@@ -1611,7 +1613,7 @@ void lm_wrapper_get_dhcpv4_client()
                         AnscFreeMemory(pHost->pStringParaValue[LM_HOST_Layer1InterfaceId]);
                         pHost->pStringParaValue[LM_HOST_Layer1InterfaceId] = NULL;
                     }
-                }   
+                }
             }
         }
 
@@ -1661,7 +1663,8 @@ void lm_wrapper_get_dhcpv4_client()
                 
             }
         }
-        pthread_mutex_unlock(&LmHostObjectMutex);
+        releasePresenceLocks();
+        CcspTraceDebug(("%s:%d, released presence locks \n",__FUNCTION__,__LINE__));
     }
 
     fclose(fp);
@@ -1702,7 +1705,9 @@ void lm_wrapper_get_dhcpv4_reserved()
         if((ret < 2) || (ret > 3))
             continue;
 
-        pthread_mutex_lock(&LmHostObjectMutex);
+        CcspTraceDebug(("%s:%d, Acquiring presence locks \n",__FUNCTION__,__LINE__));
+        acquirePresencelocks();
+        CcspTraceDebug(("%s:%d, Acquired presence locks \n",__FUNCTION__,__LINE__));
         pHost = Hosts_FindHostByPhysAddress((char *)dhcpHost.phyAddr);
 
         if ( !pHost )
@@ -1762,8 +1767,7 @@ void lm_wrapper_get_dhcpv4_reserved()
 						AnscTraceWarning(("syscfg_set failed\n"));
 					}
 				}
-			
-		LanManager_CheckCloneCopy(&(pHost->pStringParaValue[LM_HOST_AddressSource]), "Static");
+            LanManager_CheckCloneCopy(&(pHost->pStringParaValue[LM_HOST_AddressSource]), "Static");
             pIP = Host_AddIPv4Address
                 (
                     pHost,
@@ -1775,7 +1779,8 @@ void lm_wrapper_get_dhcpv4_reserved()
                 pIP->LeaseTime = 0;
             }
         }
-	pthread_mutex_unlock(&LmHostObjectMutex);
+        releasePresenceLocks();
+        CcspTraceDebug(("%s:%d, released presence locks \n",__FUNCTION__,__LINE__));
     }
 
     fclose(fp);
