@@ -142,6 +142,7 @@ INT GetCurrentActiveInterface(CHAR *ifname)
     if(rc == RBUS_ERROR_SUCCESS)
     {
         val = rbusValue_ToString(value,0,0);
+        rbusValue_Release(value);
         if(val)
         {
             if(strlen(val) > 0)
