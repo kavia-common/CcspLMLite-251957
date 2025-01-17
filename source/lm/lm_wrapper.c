@@ -48,7 +48,7 @@
 #include <string.h>
 /*usage of printf -CID:55379, 59688, 61675, 65508*/ 
 #include <stdio.h>
-
+#include <sys/stat.h>
 #include "ansc_platform.h"
 #include "ccsp_base_api.h"
 #include "ccsp_psm_helper.h"
@@ -1314,28 +1314,34 @@ memset(buf,0,sizeof(buf));
 
 int get_HostName(char *physAddress, char *HostName, size_t HostNameLen)
 {
-    FILE *fp = NULL;
     int count = 0;
-    size_t len;
 
     CcspTraceWarning(("RDKB_CONNECTED_CLIENTS: Wait for dnsmasq to update hostname\n"));
 
     while (1)
     {
+        struct stat st;
+        FILE *fp = NULL;
+        size_t len;
+
         sleep(HOST_NAME_RETRY_INTERVAL);
 
+        *HostName = 0;
+
         pthread_mutex_lock(&HostNameMutex);
-        if ((fp = v_secure_popen("r", "grep -i %s %s | awk '{print $4}'", physAddress, DNSMASQ_LEASES_FILE)) == NULL)
+
+        if ((stat(DNSMASQ_LEASES_FILE, &st) == 0) &&
+            (st.st_size != 0) &&
+            ((fp = v_secure_popen("r", "grep -i %s " DNSMASQ_LEASES_FILE " | awk '{print $4}'", physAddress)) != NULL))
         {
-            CcspTraceWarning(("RDKB_CONNECTED_CLIENTS: v_secure_popen() failed\n" ));
-            pthread_mutex_unlock(&HostNameMutex);
-            return -1;
+            while (fgets(HostName, HostNameLen, fp) != NULL)
+            {
+                /* Read all lines */
+            }
+
+            v_secure_pclose(fp);
         }
-        while (fgets(HostName, HostNameLen, fp) != NULL)
-        {
-            /* Read all lines */
-        }
-        v_secure_pclose(fp);
+
         pthread_mutex_unlock(&HostNameMutex);
 
         len = strlen(HostName);
