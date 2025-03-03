@@ -251,12 +251,10 @@ int main(int argc, char* argv[])
 #endif
     appcaps.caps = NULL;
     appcaps.user_name = NULL;
-    if(!isBlocklisted()){
-        if(!drop_root_priv(&appcaps)){
-	    CcspTraceInfo(("droproot function failed!\n"));
-        }
-        clear_caps(&appcaps);
+    if(!drop_root_priv(&appcaps)){
+	CcspTraceInfo(("droproot function failed!\n"));
     }
+    clear_caps(&appcaps);
     for (idx = 1; idx < argc; idx++)
     {
         if ( (strcmp(argv[idx], "-subsys") == 0) )
