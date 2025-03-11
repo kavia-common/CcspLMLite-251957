@@ -1146,7 +1146,9 @@ int lm_wrapper_get_arp_entries (char netName[LM_NETWORK_NAME_SIZE], int *pCount,
         v_secure_system("ip -6 nei show | grep %s | grep -i -v %s >> "ARP_CACHE_FILE, netName, pAtomBRMac);
     } else {
 	v_secure_system("ip -4 nei show | grep %s | grep -v 192.168.10 > "ARP_CACHE_FILE, netName);
-#ifdef _HUB4_PRODUCT_REQ_
+#if defined(_RDKB_GLOBAL_PRODUCT_REQ_)
+        v_secure_system("ip -6 nei show | grep %s | egrep -v \'^(fc|fd)\' >> "ARP_CACHE_FILE, netName);
+#elif defined(_HUB4_PRODUCT_REQ_)
 	v_secure_system("ip -6 nei show | grep %s | grep -v fd | grep -v fc >> "ARP_CACHE_FILE, netName);
 #else
         v_secure_system("ip -6 nei show | grep %s  >> "ARP_CACHE_FILE, netName);
