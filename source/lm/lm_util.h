@@ -51,48 +51,6 @@
 #ifndef  _SSP_LMS_UTIL_H_
 #define  _SSP_LMS_UTIL_H_
 
-#include "ccsp_base_api.h"
-
-#if 0
-
-#define BoolStringTrue  "true"
-#define BoolStringFalse "false"
-#define BoolStringOne  "1"
-#define BoolStringZero "0"
-
-#ifndef INT_MAX
-#define INT_MAX 2147483647
-#endif
-
-void
-LanManager_ParamValueChanged
-	(
-		parameterSigStruct_t*		val,
-		int				size,
-        void            *user_data
-	);
-
-/*
- *  Derive MAC address from any IPv6 address according to RFC4291 Appendix A. 
- *  If the interface ID is not derived from MAC address, return interface ID.
- */
-char * LanManager_GetMACAddrFromIPv6Addr
-(
-    const char * ipv6Address
-);
-
-/*
- *  Derive MAC address from IPv6 link-local address according to RFC4291 Appendix A. 
- *  If the interface ID is not derived from MAC address, return interface ID.
- *  If it is not link-local address [FE80::(64bits interface ID)] as defined in RFC4291 Section 2.5.6, return NULL. 
- */
-char * LanManager_GetMACAddrFromIPv6LinkLocalAddr
-(
-    const char * ipv6Address
-);
-
-#endif
-
 void LanManager_CheckCloneCopy (char **dest, const char *src);
 
 #endif
