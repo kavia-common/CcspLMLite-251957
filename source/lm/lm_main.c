@@ -2230,67 +2230,6 @@ void XHosts_SyncWifi()
 }
 #endif
 
-void Hosts_SyncWifi()
-{
-    int count = 0;
-    int i;
-
-    PLmObjectHost pHost;
-    LM_wifi_wsta_t *hosts = NULL;
-
-    lm_wrapper_get_wifi_wsta_list("brlan0", &count, &hosts);
-
-    if (count > 0)
-    {
-        //pthread_mutex_lock(&LmHostObjectMutex);
-        for (i = 0; i < count; i++)
-        {
-            PRINTD("%s: Process No.%d mac %s\n", __FUNCTION__, i+1, hosts[i].phyAddr);
-
-            pHost = Hosts_FindHostByPhysAddress((char*)hosts[i].phyAddr);
-
-            if ( pHost )
-            {
-                CcspTraceDebug(("%s:%d, Acquiring LmHostObjectMutex\n",__FUNCTION__,__LINE__));
-			pthread_mutex_lock(&LmHostObjectMutex);
-                CcspTraceDebug(("%s:%d, Acquired LmHostObjectMutex\n",__FUNCTION__,__LINE__));
-#ifdef USE_NOTIFY_COMPONENT
-			if(hosts[i].Status)
-			{
-#endif
-				LanManager_CheckCloneCopy(&(pHost->pStringParaValue[LM_HOST_Layer1InterfaceId]), (const char *)hosts[i].ssid);
-				LanManager_CheckCloneCopy(&(pHost->pStringParaValue[LM_HOST_AssociatedDeviceId]), (const char *)hosts[i].AssociatedDevice);
-				pHost->iIntParaValue[LM_HOST_X_CISCO_COM_RSSIId] = hosts[i].RSSI;
-				pHost->l1unReachableCnt = 1;
-
-				if(pHost->bBoolParaValue[LM_HOST_ActiveId] != hosts[i].Status)
-					LM_SET_ACTIVE_STATE_TIME(pHost, TRUE);
-#ifdef USE_NOTIFY_COMPONENT
-			}
-			else
-			{
-				if(pHost->bBoolParaValue[LM_HOST_ActiveId] != hosts[i].Status)
-					LM_SET_ACTIVE_STATE_TIME(pHost, FALSE);
-			}
-#endif
-			LanManager_CheckCloneCopy(&(pHost->pStringParaValue[LM_HOST_X_RDKCENTRAL_COM_Parent]), getFullDeviceMac());
-			LanManager_CheckCloneCopy(&(pHost->pStringParaValue[LM_HOST_X_RDKCENTRAL_COM_DeviceType]), " ");
-			pthread_mutex_unlock(&LmHostObjectMutex);
-            CcspTraceDebug(("%s:%d, unlocked LmHostObjectMutex\n",__FUNCTION__,__LINE__));
-            }
-        }
-        //pthread_mutex_unlock(&LmHostObjectMutex);
-    }
-
-    if ( hosts )
-    {
-        free(hosts);
-        hosts=NULL;
-    }
-
-    return;
-}
-
 static void *Event_HandlerThread(void *threadid)
 {
     UNREFERENCED_PARAMETER(threadid);
