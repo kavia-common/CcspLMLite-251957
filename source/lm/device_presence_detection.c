@@ -501,7 +501,7 @@ void getConfiguredMaclistStatus(BOOL *pVar)
 
 void resetPresenceDetectionList(char * pMac)
 {
-    bool bIsMacPresent = FALSE;
+    BOOL bIsMacPresent = FALSE;
     int iIndex = -1;
     PLmPresenceDeviceInfo pPresenceDeviceInfo = NULL;
     PLmDevicePresenceDetectionInfo pDevicePresenceDetectInfo = NULL;
