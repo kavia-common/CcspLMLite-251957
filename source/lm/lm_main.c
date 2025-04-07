@@ -220,6 +220,10 @@ extern int bWifiHost;
 
 extern char*                                pComponentName;
 
+#if defined (RDKB_EXTENDER_ENABLED)
+extern char dev_Mode[20] ;
+#endif
+
 int g_Client_Poll_interval;
 
 /***********************************************************************
@@ -2376,6 +2380,7 @@ static void *Event_HandlerThread(void *threadid)
 
             if(EthHost.Active)
             {
+                CcspTraceDebug(("%s-%d LM Ethernet client is active \n",__FUNCTION__,__LINE__));
                 LanManager_CheckCloneCopy(&(pHost->pStringParaValue[LM_HOST_Layer1InterfaceId]), "Ethernet");
                 if ( ! pHost->pStringParaValue[LM_HOST_IPAddressId] )
                 {
@@ -2387,6 +2392,7 @@ static void *Event_HandlerThread(void *threadid)
             }
             else
             {
+                CcspTraceDebug(("%s-%d LM Ethernet client is NOT active \n",__FUNCTION__,__LINE__));
                 LM_SET_ACTIVE_STATE_TIME(pHost, FALSE);
             }
            
@@ -2579,6 +2585,14 @@ static void *Event_HandlerThread(void *threadid)
 #endif
         else if (MSG_TYPE_RFC == EventMsg.MsgType)
         {
+#if defined (RDKB_EXTENDER_ENABLED)
+        if (atoi(dev_Mode) == 1)
+        {
+            CcspTraceInfo(("Skipping Presence Detect and posting functionality for Extender mode \n"));
+        }
+        else
+        {
+#endif
             if (!strcmp(EventMsg.Msg,"true"))
             {
                 if (0 == Hosts_EnablePresenceDetectionTask())
@@ -2595,8 +2609,10 @@ static void *Event_HandlerThread(void *threadid)
             {
                 Hosts_DisablePresenceDetectionTask();
             }
+#if defined (RDKB_EXTENDER_ENABLED)
         }
-
+#endif
+        }
     } while(1);
    pthread_exit(NULL);
 }
@@ -3146,7 +3162,7 @@ void LM_main (void)
 {
     int res;
     char buf[12]; // this value is reading a ULONG
-	char buf1[12]; // this is reading an int
+    char buf1[12]; // this is reading an int
 
     pthread_mutex_init(&PollHostMutex, 0);
     pthread_mutex_init(&LmHostObjectMutex,0);
@@ -3176,20 +3192,20 @@ void LM_main (void)
     /*CID: 59596 Array compared against 0*/
     if(!syscfg_get( NULL, "X_RDKCENTRAL-COM_HostVersionId", buf, sizeof(buf)))
     {
-	    lmHosts.lastActivity = atol(buf);
+	lmHosts.lastActivity = atol(buf);
     }
 
-	if(syscfg_get( NULL, "X_RDKCENTRAL-COM_HostCountPeriod", buf1, sizeof(buf1)) == 0)
-	{
-		g_Client_Poll_interval = atoi(buf1);
-	}
-	else
-		{
-			g_Client_Poll_interval = 60;
-			if (syscfg_set_u_commit(NULL, "X_RDKCENTRAL-COM_HostCountPeriod", g_Client_Poll_interval) != 0) {
-				return;
-			}
-		}
+    if(syscfg_get( NULL, "X_RDKCENTRAL-COM_HostCountPeriod", buf1, sizeof(buf1)) == 0)
+    {
+        g_Client_Poll_interval = atoi(buf1);
+    }
+    else
+    {
+        g_Client_Poll_interval = 60;
+        if (syscfg_set_u_commit(NULL, "X_RDKCENTRAL-COM_HostCountPeriod", g_Client_Poll_interval) != 0) {
+            return;
+        }
+    }
 
 #ifdef FEATURE_SUPPORT_RDKLOG
     RDK_LOGGER_INIT();
@@ -3207,8 +3223,19 @@ void LM_main (void)
     initparodusTask();
 
 #ifdef WAN_TRAFFIC_COUNT_SUPPORT
+#if defined (RDKB_EXTENDER_ENABLED)
+    if (atoi(dev_Mode) == 1)
+    {
+        CcspTraceInfo(("Skipping WanTraffic count related Thread create for Extender mode \n"));
+    }
+    else
+    {
+#endif
     CcspTraceInfo(("%s : WanTraffic Count Support ENABLED\n",__FUNCTION__));
     WTC_Init();
+#if defined (RDKB_EXTENDER_ENABLED)
+    }
+#endif
 #endif
 
     pthread_t ValidateHost_ThreadID;
@@ -3223,23 +3250,22 @@ void LM_main (void)
         CcspTraceError(("Create ValidateHostRetry_Thread error %d\n", res));
     }
 
-	pthread_t Event_HandlerThreadID;
+    pthread_t Event_HandlerThreadID;
     res = pthread_create(&Event_HandlerThreadID, NULL, Event_HandlerThread, "Event_HandlerThread");
     if(res != 0) {
         CcspTraceError(("Create Event_HandlerThread error %d\n", res));
     }
-
     Hosts_PollHost();
 
     sleep(5);
-    
+
     pthread_t Hosts_StatSyncThread;
     res = pthread_create(&Hosts_StatSyncThread, NULL, Hosts_StatSyncThreadFunc, "Hosts_StatSyncThreadFunc");
     if(res != 0) {
         CcspTraceError(("Create Hosts_StatSyncThread error %d\n", res));
     }
-	pthread_t Hosts_LogThread;
-	res = pthread_create(&Hosts_LogThread, NULL, Hosts_LoggingThread, "Hosts_LoggingThread");
+    pthread_t Hosts_LogThread;
+    res = pthread_create(&Hosts_LogThread, NULL, Hosts_LoggingThread, "Hosts_LoggingThread");
     if(res != 0) {
         CcspTraceError(("Create Hosts_LogThread error %d\n", res));
     }
@@ -3269,16 +3295,25 @@ void LM_main (void)
 
 #endif /* 0 */
 #endif
-	if(!Hosts_stop_scan()) {
-		 Send_Eth_Host_Sync_Req();
+    if(!Hosts_stop_scan()) {
+        Send_Eth_Host_Sync_Req();
 #if defined (CONFIG_SYSTEM_MOCA)
-		 Send_MoCA_Host_Sync_Req();
+        Send_MoCA_Host_Sync_Req();
 #endif
-		 SyncWiFi( );
-	 }
-    syscfg_get( NULL, "PresenceDetectEnabled", buf, sizeof(buf));
-    if (!strcmp(buf,"true"))
+        SyncWiFi( );
+    }
+
+#if defined (RDKB_EXTENDER_ENABLED)
+    if (atoi(dev_Mode) == 1)
     {
+        CcspTraceInfo(("Skipping Presence Detect and posting functionality for Extender mode \n"));
+    }
+    else
+    {
+#endif
+     syscfg_get( NULL, "PresenceDetectEnabled", buf, sizeof(buf));
+     if (!strcmp(buf,"true"))
+     {
         if (0 == Hosts_EnablePresenceDetectionTask())
         {
             BOOL bConfiguredMacListIsSet = FALSE;
@@ -3298,7 +3333,10 @@ void LM_main (void)
             releasePresenceLocks();
             CcspTraceDebug(("%s:%d, released presence locks \n",__FUNCTION__,__LINE__));
         }
-    }
+      }
+#if defined (RDKB_EXTENDER_ENABLED)
+     }
+#endif
     //pthread_join(Hosts_StatSyncThread, &status);
     //pthread_join(Hosts_CmdThread, &status);
     return;

@@ -58,7 +58,7 @@
 #include "cosa_hosts_dml.h"
 #include "cosa_ndstatus_dml.h"
 #include "cosa_ndtraffic_dml.h"
-
+#include "syscfg/syscfg.h"
 #include "cosa_reports_internal.h"
 
 #if !defined (RESOURCE_OPTIMIZATION)
@@ -68,6 +68,10 @@
 
 #define THIS_PLUGIN_VERSION                         1
 COSA_DATAMODEL_REPORTS* g_pReports = NULL;
+
+#if defined (RDKB_EXTENDER_ENABLED)
+char dev_Mode[20] = {0};
+#endif
 
 int ANSC_EXPORT_API
 COSA_Init
@@ -185,13 +189,19 @@ COSA_Init
     pPlugInfo->RegisterFunction(pPlugInfo->hContext, "ManageableDevice_GetEntry",  ManageableDevice_GetEntry);
 #endif
 
-     /* Create LMLite Object for Settings */
-    g_pReports = (PCOSA_DATAMODEL_REPORTS)CosaReportsCreate();
-
-    if ( g_pReports )
+#if defined (RDKB_EXTENDER_ENABLED)
+    syscfg_get(NULL, "Device_Mode", dev_Mode, sizeof(dev_Mode));
+    if (atoi(dev_Mode) == 0)
+#endif
     {
-        // print success
-        CosaReportsInitialize(g_pReports);
+       /* Create LMLite Object for Settings */
+       g_pReports = (PCOSA_DATAMODEL_REPORTS)CosaReportsCreate();
+
+       if ( g_pReports )
+       {
+           // print success
+           CosaReportsInitialize(g_pReports);
+       }
     }
     return  0;
 }
